@@ -20,6 +20,13 @@ def mock_reset_service_connections():
 
 
 @pytest.fixture(autouse=True)
+def mock_restorations_sync():
+    """No test reaches the collaboration server when a document is restored."""
+    with mock.patch("core.tasks.documents.sync_service_restorations_in_cascade.delay"):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def mock_indexer():
     """No test reaches the search indexer."""
     with mock.patch("core.tasks.search.trigger_batch_document_indexer"):

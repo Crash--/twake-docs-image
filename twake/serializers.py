@@ -170,23 +170,28 @@ class ManagedAccessesSerializer(serializers.Serializer):
     accesses = ManagedAccessItemSerializer(many=True)
 
 
-class GestureSerializer(serializers.Serializer):
-    """`POST /twake/documents/{id}/gestures/`: check, and optionally record, the
-    date of a gesture done in Drive, or the key of a copy."""
+class ApplyGestureSerializer(serializers.Serializer):
+    """`POST /twake/documents/{id}/gestures/apply/`: a gesture done in Drive, by
+    the person with this `sub`."""
 
-    field = serializers.ChoiceField(choices=["title", "trash", "move", "copied_from"])
-    as_of = serializers.DateTimeField(required=False)
-    key = serializers.CharField(max_length=255, required=False)
-    record = serializers.BooleanField(required=False, default=False)
+    field = serializers.ChoiceField(choices=["trash", "restore", "title", "move"])
+    as_of = serializers.DateTimeField()
+    sub = serializers.CharField(max_length=255, required=False)
+    title = serializers.CharField(max_length=255, required=False)
 
     def validate(self, attrs):
-        needed = "key" if attrs["field"] == "copied_from" else "as_of"
-        if needed not in attrs:
-            raise serializers.ValidationError({needed: ["This field is required."]})
+        needed = [] if attrs["field"] == "move" else ["sub"]
+        if attrs["field"] == "title":
+            needed.append("title")
+        missing = {name: ["This field is required."] for name in needed if name not in attrs}
+        if missing:
+            raise serializers.ValidationError(missing)
         return attrs
 
 
-class CopyKeySerializer(serializers.Serializer):
-    """`POST /twake/copies/`: the key of a file copied in Drive."""
+class CopyDocumentSerializer(serializers.Serializer):
+    """`POST /twake/documents/{id}/copies/`: the copy of a file copied in Drive."""
 
     key = serializers.CharField(max_length=255)
+    sub = serializers.CharField(max_length=255)
+    title = serializers.CharField(max_length=255, required=False, allow_blank=True)

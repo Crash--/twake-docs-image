@@ -1,5 +1,5 @@
-"""`POST /twake/documents/{id}/gestures/` and `POST /twake/copies/`: the date of
-the last gesture applied to a document, and the key of a copy."""
+"""`POST /twake/documents/{id}/gestures/apply/`: a gesture of Drive applied and
+dated in one transaction, refused when older than the last one."""
 
 import uuid
 
@@ -12,124 +12,170 @@ from twake.models import DocumentGestures
 pytestmark = pytest.mark.django_db
 
 T1 = "2026-11-28T10:00:00Z"
-T2 = "2026-11-28T10:01:00Z"
-T3 = "2026-11-28T10:02:00Z"
+T2 = "2026-11-28T10:00:02Z"
+T3 = "2026-11-28T10:00:05Z"
 
 
 @pytest.fixture
-def doc(alice):
-    return factories.DocumentFactory(title="Plan", users=[(alice, "owner")])
+def doc(alice, bob):
+    return factories.DocumentFactory(
+        title="Plan", link_reach="restricted", users=[(alice, "owner"), (bob, "reader")]
+    )
 
 
-def gesture(client, doc, **payload):
-    return client.post(f"/twake/documents/{doc.pk}/gestures/", payload, format="json")
+def apply(client, doc, **payload):
+    payload = {"sub": "alice", **payload}
+    return client.post(
+        f"/twake/documents/{doc.pk}/gestures/apply/", payload, format="json"
+    )
 
 
 def date_of(doc, column):
-    return getattr(DocumentGestures.objects.get(document=doc), column)
+    row = DocumentGestures.objects.filter(document=doc).first()
+    value = getattr(row, column, None)
+    return value.isoformat()[:19] if value else None
+
+
+def reload(doc):
+    doc.refresh_from_db()
+    return doc
+
+
+def test_a_trash_is_done_and_dated_at_the_time_of_the_gesture(admin_client, doc):
+    response = apply(admin_client, doc, field="trash", as_of=T1)
+    assert (response.status_code, response.json()) == (200, {"applied": True})
+    assert reload(doc).deleted_at is not None
+    assert date_of(doc, "trash_at") == "2026-11-28T10:00:00"
+
+
+def test_a_restoration_is_done_and_dated(admin_client, doc):
+    apply(admin_client, doc, field="trash", as_of=T1)
+    response = apply(admin_client, doc, field="restore", as_of=T2)
+    assert response.status_code == 200
+    assert reload(doc).deleted_at is None
+    assert date_of(doc, "trash_at") == "2026-11-28T10:00:02"
+
+
+def test_a_title_is_done_and_dated(admin_client, doc):
+    response = apply(admin_client, doc, field="title", as_of=T1, title="Renamed")
+    assert response.status_code == 200
+    assert reload(doc).title == "Renamed"
+    assert date_of(doc, "title_at") == "2026-11-28T10:00:00"
+    assert date_of(doc, "trash_at") is None
+
+
+def test_a_move_only_dates(admin_client, doc):
+    response = apply(admin_client, doc, field="move", as_of=T1)
+    assert response.status_code == 200
+    assert date_of(doc, "moved_at") == "2026-11-28T10:00:00"
+    assert reload(doc).deleted_at is None
+
+
+def test_a_move_needs_no_person_the_others_do(admin_client, doc):
+    url = f"/twake/documents/{doc.pk}/gestures/apply/"
+    response = admin_client.post(url, {"field": "move", "as_of": T1}, format="json")
+    assert response.status_code == 200
+    assert date_of(doc, "moved_at") == "2026-11-28T10:00:00"
+    for field in ("trash", "restore"):
+        response = admin_client.post(url, {"field": field, "as_of": T2}, format="json")
+        assert response.status_code == 400
+    response = admin_client.post(
+        url, {"field": "title", "as_of": T2, "title": "A"}, format="json"
+    )
+    assert response.status_code == 400
+
+
+def test_an_older_gesture_is_refused_and_does_nothing(admin_client, doc):
+    apply(admin_client, doc, field="title", as_of=T2, title="New")
+    response = apply(admin_client, doc, field="title", as_of=T1, title="Old")
+    assert (response.status_code, response.json()) == (409, {"applied": False})
+    assert reload(doc).title == "New"
+    assert date_of(doc, "title_at") == "2026-11-28T10:00:02"
+
+
+def test_an_equal_date_is_accepted_so_a_replay_is_idempotent(admin_client, doc):
+    for _ in range(2):
+        assert apply(admin_client, doc, field="trash", as_of=T1).status_code == 200
+    assert reload(doc).deleted_at is not None
+    assert apply(admin_client, doc, field="move", as_of=T1).status_code == 200
+    assert apply(admin_client, doc, field="move", as_of=T1).status_code == 200
+
+
+def test_the_dates_of_the_kinds_are_independent(admin_client, doc):
+    apply(admin_client, doc, field="title", as_of=T2, title="B")
+    assert apply(admin_client, doc, field="trash", as_of=T1).status_code == 200
+    assert apply(admin_client, doc, field="move", as_of=T1).status_code == 200
+
+
+def test_a_trash_of_a_trashed_document_and_a_restoration_of_a_live_one_do_nothing(
+    admin_client, doc
+):
+    assert apply(admin_client, doc, field="restore", as_of=T1).status_code == 200
+    assert reload(doc).deleted_at is None
+    apply(admin_client, doc, field="trash", as_of=T2)
+    trashed_at = reload(doc).deleted_at
+    assert apply(admin_client, doc, field="trash", as_of=T3).status_code == 200
+    assert reload(doc).deleted_at == trashed_at
+
+
+def test_a_restoration_then_an_older_trash_leaves_the_document_alive(admin_client, doc):
+    """Delivered in the wrong order."""
+    assert apply(admin_client, doc, field="restore", as_of=T2).status_code == 200
+    assert apply(admin_client, doc, field="trash", as_of=T1).status_code == 409
+    assert reload(doc).deleted_at is None
+    assert date_of(doc, "trash_at") == "2026-11-28T10:00:02"
+
+
+def test_a_trash_then_a_restoration_in_order(admin_client, doc):
+    assert apply(admin_client, doc, field="trash", as_of=T1).status_code == 200
+    assert apply(admin_client, doc, field="restore", as_of=T2).status_code == 200
+    assert reload(doc).deleted_at is None
+    assert date_of(doc, "trash_at") == "2026-11-28T10:00:02"
 
 
 @pytest.mark.parametrize(
-    "field,column", [("title", "title_at"), ("trash", "trash_at"), ("move", "moved_at")]
+    "extra",
+    [
+        {"field": "trash"},
+        {"field": "title", "title": "Nope"},
+    ],
 )
-def test_the_first_gesture_is_accepted_and_recorded_on_demand(
-    admin_client, doc, field, column
-):
-    response = gesture(admin_client, doc, field=field, as_of=T1)
-    assert (response.status_code, response.json()) == (200, {"applied": True})
-    assert date_of(doc, column) is None
-    response = gesture(admin_client, doc, field=field, as_of=T1, record=True)
-    assert (response.status_code, response.json()) == (200, {"applied": True})
-    assert date_of(doc, column).isoformat().startswith("2026-11-28T10:00:00")
-
-
-def test_an_older_or_equal_gesture_is_refused_a_newer_one_accepted(admin_client, doc):
-    gesture(admin_client, doc, field="title", as_of=T2, record=True)
-    for older in (T1, T2):
-        response = gesture(admin_client, doc, field="title", as_of=older)
-        assert (response.status_code, response.json()) == (409, {"applied": False})
-    assert gesture(admin_client, doc, field="title", as_of=T3).status_code == 200
-    assert date_of(doc, "title_at").isoformat().startswith("2026-11-28T10:01:00")
-
-
-def test_the_dates_of_the_fields_are_independent(admin_client, doc):
-    gesture(admin_client, doc, field="trash", as_of=T2, record=True)
-    assert gesture(admin_client, doc, field="title", as_of=T1).status_code == 200
-    assert gesture(admin_client, doc, field="move", as_of=T1).status_code == 200
-
-
-def test_the_record_follows_a_gesture_that_dated_the_field_to_now(
-    admin_client, doc, session_client
-):
-    """The side service renames through the API of Docs, which dates `title_at`
-    to now, then records the date of the gesture."""
-    assert gesture(admin_client, doc, field="title", as_of=T1).status_code == 200
-    session_client.patch(
-        f"/api/v1.0/documents/{doc.pk}/", {"title": "Renamed"}, format="json"
+def test_a_reader_is_refused_and_nothing_is_dated(admin_client, doc, extra):
+    response = apply(admin_client, doc, sub="bob", as_of=T1, **extra)
+    assert (response.status_code, response.json()) == (
+        403,
+        {"applied": False, "reason": "forbidden"},
     )
-    assert gesture(admin_client, doc, field="title", as_of=T1, record=True).status_code == 200
-    assert date_of(doc, "title_at").isoformat().startswith("2026-11-28T10:00:00")
+    assert reload(doc).deleted_at is None
+    assert reload(doc).title == "Plan"
+    assert date_of(doc, "trash_at") is None
+    assert date_of(doc, "title_at") is None
 
 
-def test_a_restoration_then_an_older_trash_leaves_the_document_restored(
-    admin_client, doc
-):
-    """Delivered out of order: the restoration (10:01) comes first, so the trash
-    (10:00) is refused."""
-    assert gesture(admin_client, doc, field="trash", as_of=T2, record=True).status_code == 200
-    assert gesture(admin_client, doc, field="trash", as_of=T1).status_code == 409
+def test_only_an_owner_restores(admin_client, doc, bob):
+    apply(admin_client, doc, field="trash", as_of=T1)
+    response = apply(admin_client, doc, sub="bob", field="restore", as_of=T2)
+    assert response.status_code == 403
+    assert reload(doc).deleted_at is not None
+    assert date_of(doc, "trash_at") == "2026-11-28T10:00:00"
 
 
-def test_a_trash_then_an_older_restoration_is_refused(admin_client, doc):
-    gesture(admin_client, doc, field="trash", as_of=T2, record=True)
-    assert gesture(admin_client, doc, field="trash", as_of=T1).status_code == 409
-
-
-def test_an_unknown_document_is_a_404(admin_client):
+def test_an_unknown_document_or_person_says_why(admin_client, doc):
     response = admin_client.post(
-        f"/twake/documents/{uuid.uuid4()}/gestures/",
-        {"field": "title", "as_of": T1},
+        f"/twake/documents/{uuid.uuid4()}/gestures/apply/",
+        {"field": "move", "as_of": T1, "sub": "alice"},
         format="json",
     )
-    assert response.status_code == 404
+    assert (response.status_code, response.json()["reason"]) == (404, "no_document")
+    response = apply(admin_client, doc, sub="nobody", field="trash", as_of=T1)
+    assert (response.status_code, response.json()["reason"]) == (404, "no_user")
 
 
 def test_the_payload_is_checked(admin_client, doc):
-    assert gesture(admin_client, doc, field="other", as_of=T1).status_code == 400
-    assert gesture(admin_client, doc, field="title").status_code == 400
-    assert gesture(admin_client, doc, field="copied_from").status_code == 400
+    assert apply(admin_client, doc, field="other", as_of=T1).status_code == 400
+    assert apply(admin_client, doc, field="trash").status_code == 400
+    assert apply(admin_client, doc, field="title", as_of=T1).status_code == 400
 
 
 def test_the_service_token_is_required(session_client, doc):
-    assert gesture(session_client, doc, field="title", as_of=T1).status_code in (401, 403)
-
-
-def test_a_copy_key_is_absent_then_set_then_given_back(admin_client, doc):
-    ask = lambda: admin_client.post(  # noqa: E731
-        "/twake/copies/", {"key": "alice.example.net:file-1"}, format="json"
-    )
-    assert ask().status_code == 404
-    response = gesture(
-        admin_client, doc, field="copied_from", key="alice.example.net:file-1"
-    )
-    assert response.status_code == 200
-    assert ask().status_code == 404
-    gesture(
-        admin_client,
-        doc,
-        field="copied_from",
-        key="alice.example.net:file-1",
-        record=True,
-    )
-    response = ask()
-    assert (response.status_code, response.json()) == (200, {"id": str(doc.pk)})
-
-
-def test_a_copy_key_taken_by_another_document_is_refused(admin_client, doc, alice):
-    other = factories.DocumentFactory(users=[(alice, "owner")])
-    key = {"field": "copied_from", "key": "alice.example.net:file-1", "record": True}
-    assert gesture(admin_client, doc, **key).status_code == 200
-    assert gesture(admin_client, doc, **key).status_code == 200
-    response = gesture(admin_client, other, **key)
-    assert (response.status_code, response.json()) == (409, {"applied": False})
-    assert DocumentGestures.objects.get(document=other).copied_from is None
+    assert apply(session_client, doc, field="move", as_of=T1).status_code in (401, 403)

@@ -43,11 +43,15 @@ urlpatterns = [
         name="twake-admin-document",
     ),
     path(
-        "twake/documents/<uuid:document_id>/gestures/",
-        views.gestures,
-        name="twake-admin-gestures",
+        "twake/documents/<uuid:document_id>/gestures/apply/",
+        views.apply_gesture,
+        name="twake-admin-apply-gesture",
     ),
-    path("twake/copies/", views.copies, name="twake-admin-copies"),
+    path(
+        "twake/documents/<uuid:document_id>/copies/",
+        views.copy_document,
+        name="twake-admin-copy-document",
+    ),
     path(
         "twake/documents/<uuid:document_id>/managed-accesses/",
         views.managed_accesses,

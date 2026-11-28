@@ -7,10 +7,11 @@ the admin routes of the side service, with the server-to-server token.
 import base64
 import json
 import time
+from functools import partial
 from urllib.parse import urlencode
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models.functions import Lower
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
@@ -26,8 +27,12 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from core import models
+from core.api.serializers import DocumentDuplicationSerializer
+from core.api.viewsets import DocumentViewSet
 from core.authentication import ServerToServerAuthentication
 from core.choices import PRIVILEGED_ROLES, RoleChoices
+from core.tasks.access import reset_service_connections_on_commit
+from core.tasks.documents import sync_service_restorations_in_cascade
 from core.utils.treebeard import create_tree_node_with_retry
 
 from . import events, serializers
@@ -397,59 +402,130 @@ def entry_points(request):
     return Response({"results": results})
 
 
-GESTURE_DATES = {"title": "title_at", "trash": "trash_at", "move": "moved_at"}
+GESTURE_DATES = {
+    "trash": "trash_at",
+    "restore": "trash_at",
+    "title": "title_at",
+    "move": "moved_at",
+}
+
+
+def not_applied(status_code, reason=None):
+    body = {"applied": False}
+    if reason:
+        body["reason"] = reason
+    return Response(body, status=status_code)
+
+
+def do_gesture(field, document, user, title):
+    """Do a gesture as the API of Docs does it for this user. Returns the
+    response that refuses it, None when done or when there is nothing to do."""
+    forbidden = not_applied(status.HTTP_403_FORBIDDEN, "forbidden")
+    if field == "trash" and document.deleted_at is None:
+        if not document.get_abilities(user)["destroy"]:
+            return forbidden
+        document.soft_delete()
+        reset_service_connections_on_commit(document.pk)
+    elif field == "restore" and document.deleted_at is not None:
+        if not document.get_abilities(user)["restore"]:
+            return forbidden
+        try:
+            document.restore()
+        except RuntimeError:
+            return not_applied(status.HTTP_409_CONFLICT, "cannot_restore")
+        transaction.on_commit(
+            partial(sync_service_restorations_in_cascade.delay, str(document.pk))
+        )
+    elif field == "title":
+        if not document.get_abilities(user)["partial_update"]:
+            return forbidden
+        document.title = title
+        document.save(update_fields=["title", "updated_at"])
+    return None
 
 
 @admin_route(["POST"])
-def gestures(request, document_id):
-    """Refuse a gesture of Drive older than the last one applied to the
-    document, and record its date once done. The side service asks without
-    `record`, does the gesture, then asks again with `record`. The second call
-    assigns the date without the check: the gesture done through Docs has just
-    dated the field to now, which would refuse its own record."""
-    serializer = serializers.GestureSerializer(data=request.data)
+def apply_gesture(request, document_id):
+    """A gesture done in Drive, applied to the document and dated in one
+    transaction, under the lock of the dates of the document: two gestures
+    delivered at once or in the wrong order cannot leave the older one last."""
+    serializer = serializers.ApplyGestureSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
-    document = get_object_or_404(models.Document, pk=document_id)
-    refused = Response({"applied": False}, status=status.HTTP_409_CONFLICT)
+    if not models.Document.objects.filter(pk=document_id).exists():
+        return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
+    user = None
+    if data["field"] != "move":
+        user = models.User.objects.filter(sub=data["sub"]).first()
+        if user is None:
+            return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
+    column = GESTURE_DATES[data["field"]]
     with transaction.atomic():
         kept, _ = DocumentGestures.objects.select_for_update().get_or_create(
-            document=document
+            document_id=document_id
         )
-        if data["field"] == "copied_from":
-            taken = (
-                DocumentGestures.objects.filter(copied_from=data["key"])
-                .exclude(pk=kept.pk)
-                .exists()
-            )
-            if taken:
-                return refused
-            if data["record"]:
-                kept.copied_from = data["key"]
-                kept.save(update_fields=["copied_from"])
-            return Response({"applied": True})
-        column = GESTURE_DATES[data["field"]]
-        if data["record"]:
-            setattr(kept, column, data["as_of"])
-            kept.save(update_fields=[column])
-            return Response({"applied": True})
         date = getattr(kept, column)
-        if date and data["as_of"] <= date:
+        if date and data["as_of"] < date:
+            return not_applied(status.HTTP_409_CONFLICT)
+        document = models.Document.objects.get(pk=document_id)
+        refused = do_gesture(data["field"], document, user, data.get("title"))
+        if refused:
             return refused
+        DocumentGestures.objects.filter(pk=kept.pk).update(**{column: data["as_of"]})
     return Response({"applied": True})
 
 
 @admin_route(["POST"])
-def copies(request):
-    """The copy made for a file copied in Drive, by its key."""
-    serializer = serializers.CopyKeySerializer(data=request.data)
+def copy_document(request, document_id):
+    """Copy a document for a file copied in Drive, once per key: the copy and its
+    key are written in one transaction, so a replay finds the copy."""
+    serializer = serializers.CopyDocumentSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    copy = DocumentGestures.objects.filter(
-        copied_from=serializer.validated_data["key"]
-    ).first()
-    if copy is None:
-        return Response({}, status=status.HTTP_404_NOT_FOUND)
-    return Response({"id": str(copy.document_id)})
+    data = serializer.validated_data
+
+    def known():
+        copy = DocumentGestures.objects.filter(copied_from=data["key"]).first()
+        if copy is None:
+            return None
+        return Response({"id": str(copy.document_id), "created": False})
+
+    if (response := known()) is not None:
+        return response
+    source = models.Document.objects.filter(pk=document_id).first()
+    if source is None:
+        return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
+    user = models.User.objects.filter(sub=data["sub"]).first()
+    if user is None:
+        return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
+    if not source.get_abilities(user)["duplicate"]:
+        return not_applied(status.HTTP_403_FORBIDDEN, "forbidden")
+    options = DocumentDuplicationSerializer(data={}, partial=True)
+    options.is_valid(raise_exception=True)
+    docs = DocumentViewSet()
+    try:
+        with transaction.atomic():
+            # pylint: disable-next=protected-access
+            copy, duplicates = docs._duplicate_document_structure(
+                document_to_duplicate=source, serializer=options, user=user
+            )
+            if data.get("title"):
+                copy.title = data["title"]
+                copy.save(update_fields=["title", "updated_at"])
+            DocumentGestures.objects.update_or_create(
+                document=copy, defaults={"copied_from": data["key"]}
+            )
+    except IntegrityError:
+        # Another delivery of the same copy won the key
+        if (response := known()) is not None:
+            return response
+        raise
+    # Outside the transaction, as Docs does: it calls the collaboration server
+    # and deletes the copy if that fails
+    # pylint: disable-next=protected-access
+    docs._duplicate_documents_content(duplicates, user)
+    return Response(
+        {"id": str(copy.pk), "created": True}, status=status.HTTP_201_CREATED
+    )
 
 
 @admin_route(["PUT"])
