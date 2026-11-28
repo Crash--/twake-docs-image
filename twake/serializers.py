@@ -170,14 +170,25 @@ class ManagedAccessesSerializer(serializers.Serializer):
     accesses = ManagedAccessItemSerializer(many=True)
 
 
+class ArrivedDriveSerializer(serializers.Serializer):
+    """The shared drive a pointer moved into."""
+
+    source_id = serializers.CharField(max_length=255)
+    owner_instance = serializers.CharField(max_length=255)
+    name = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+
 class ApplyGestureSerializer(serializers.Serializer):
     """`POST /twake/documents/{id}/gestures/apply/`: a gesture done in Drive, by
-    the person with this `sub`."""
+    the person with this `sub`. A move names the drive it left and the one it
+    arrived in."""
 
     field = serializers.ChoiceField(choices=["trash", "restore", "title", "move"])
     as_of = serializers.DateTimeField()
     sub = serializers.CharField(max_length=255, required=False)
     title = serializers.CharField(max_length=255, required=False)
+    left = serializers.CharField(max_length=255, required=False)
+    arrived = ArrivedDriveSerializer(required=False)
 
     def validate(self, attrs):
         needed = [] if attrs["field"] == "move" else ["sub"]

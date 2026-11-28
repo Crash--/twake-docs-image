@@ -43,6 +43,7 @@ from .models import (
     Grant,
     GrantMember,
     ManagedAccess,
+    SourceKind,
     WorkplaceUser,
 )
 from .oidc import WORKPLACE_FQDN_SESSION_KEY
@@ -417,9 +418,10 @@ def not_applied(status_code, reason=None):
     return Response(body, status=status_code)
 
 
-def do_gesture(field, document, user, title):
+def do_gesture(field, document, user, title=None, left=None, arrived=None):
     """Do a gesture as the API of Docs does it for this user. Returns the
-    response that refuses it, None when done or when there is nothing to do."""
+    response that refuses it, None when done or when there is nothing to do.
+    A move has no person when it happens in the drive of an organization."""
     forbidden = not_applied(status.HTTP_403_FORBIDDEN, "forbidden")
     if field == "trash" and document.deleted_at is None:
         if not document.get_abilities(user)["destroy"]:
@@ -441,6 +443,18 @@ def do_gesture(field, document, user, title):
             return forbidden
         document.title = title
         document.save(update_fields=["title", "updated_at"])
+    elif field == "move":
+        if user is not None and not can_manage(document, user):
+            return forbidden
+        if left:
+            for grant in document.twake_grants.filter(
+                source_kind=SourceKind.SHARED_DRIVE, source_id=left
+            ):
+                delete_grant(grant)
+        if arrived:
+            ensure_drive_grant(
+                document, {**arrived, "role": RoleChoices.EDITOR}
+            )
     return None
 
 
@@ -455,7 +469,7 @@ def apply_gesture(request, document_id):
     if not models.Document.objects.filter(pk=document_id).exists():
         return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
     user = None
-    if data["field"] != "move":
+    if data.get("sub"):
         user = models.User.objects.filter(sub=data["sub"]).first()
         if user is None:
             return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
@@ -468,7 +482,14 @@ def apply_gesture(request, document_id):
         if date and data["as_of"] < date:
             return not_applied(status.HTTP_409_CONFLICT)
         document = models.Document.objects.get(pk=document_id)
-        refused = do_gesture(data["field"], document, user, data.get("title"))
+        refused = do_gesture(
+            data["field"],
+            document,
+            user,
+            data.get("title"),
+            data.get("left"),
+            data.get("arrived"),
+        )
         if refused:
             return refused
         DocumentGestures.objects.filter(pk=kept.pk).update(**{column: data["as_of"]})
@@ -642,9 +663,21 @@ def admin_create_grant(request, document_id):
     """A shared drive grant, posed by the side service when a pointer enters a
     shared drive. The side service is the only one who knows the drive."""
     document = document_or_404(document_id)
-    data = {**request.data, "source_kind": "shared_drive"}
+    serializer, created = ensure_drive_grant(document, request.data)
+    return Response(
+        serializer.data,
+        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+    )
+
+
+def ensure_drive_grant(document, data):
+    """Pose the grant of a shared drive on a document, or update it. Returns the
+    serializer and whether the grant is new."""
+    data = {**data, "source_kind": SourceKind.SHARED_DRIVE}
     existing = Grant.objects.filter(
-        document=document, source_kind="shared_drive", source_id=data.get("source_id")
+        document=document,
+        source_kind=SourceKind.SHARED_DRIVE,
+        source_id=data.get("source_id"),
     ).first()
     serializer = serializers.GrantSerializer(
         existing, data=data, partial=bool(existing), context={"admin": True}
@@ -652,9 +685,9 @@ def admin_create_grant(request, document_id):
     serializer.is_valid(raise_exception=True)
     if existing:
         save_changed_grant(serializer)
-        return Response(serializer.data)
+        return serializer, False
     serializer.save(document=document)
-    return Response(serializer.data, status=status.HTTP_201_CREATED)
+    return serializer, True
 
 
 @admin_route(["DELETE"])

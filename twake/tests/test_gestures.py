@@ -179,3 +179,65 @@ def test_the_payload_is_checked(admin_client, doc):
 
 def test_the_service_token_is_required(session_client, doc):
     assert apply(session_client, doc, field="move", as_of=T1).status_code in (401, 403)
+
+
+DRIVE = {"source_id": "drive-x", "owner_instance": "acme.example.net", "name": "X"}
+
+
+def drive_ids(doc):
+    return list(
+        doc.twake_grants.filter(source_kind="shared_drive").values_list(
+            "source_id", flat=True
+        )
+    )
+
+
+def test_a_move_swaps_the_grants_of_the_drives(admin_client, doc):
+    first = apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
+    assert (first.status_code, first.json()) == (200, {"applied": True})
+    grant = doc.twake_grants.get()
+    assert (grant.name, grant.owner_instance, grant.role) == (
+        "X",
+        "acme.example.net",
+        "editor",
+    )
+    other = {**DRIVE, "source_id": "drive-y"}
+    apply(admin_client, doc, field="move", as_of=T2, left="drive-x", arrived=other)
+    assert drive_ids(doc) == ["drive-y"]
+    assert date_of(doc, "moved_at") == "2026-11-28T10:00:02"
+
+
+def test_a_replayed_move_leaves_the_same_state(admin_client, doc):
+    for _ in range(2):
+        response = apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
+        assert response.status_code == 200
+    assert drive_ids(doc) == ["drive-x"]
+    for _ in range(2):
+        response = apply(admin_client, doc, field="move", as_of=T2, left="drive-x")
+        assert response.status_code == 200
+    assert drive_ids(doc) == []
+
+
+def test_an_older_move_does_not_touch_the_grants(admin_client, doc):
+    apply(admin_client, doc, field="move", as_of=T2, left="drive-x")
+    response = apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
+    assert (response.status_code, response.json()) == (409, {"applied": False})
+    assert drive_ids(doc) == []
+
+
+def test_a_move_by_someone_who_cannot_manage_is_refused(admin_client, doc):
+    response = apply(
+        admin_client, doc, sub="bob", field="move", as_of=T1, arrived=DRIVE
+    )
+    assert (response.status_code, response.json()) == (
+        403,
+        {"applied": False, "reason": "forbidden"},
+    )
+    assert drive_ids(doc) == []
+    assert date_of(doc, "moved_at") is None
+
+
+def test_a_move_by_an_owner_is_applied(admin_client, doc):
+    response = apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
+    assert response.status_code == 200
+    assert drive_ids(doc) == ["drive-x"]
