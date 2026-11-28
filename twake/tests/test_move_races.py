@@ -3,6 +3,8 @@ moves handled by two replicas of the side service: no grant of the drive may be
 left."""
 
 import threading
+import time
+from unittest import mock
 
 import pytest
 from django.db import connection
@@ -10,7 +12,8 @@ from rest_framework.test import APIClient
 
 from core import factories
 
-from twake.models import Grant
+from twake import views
+from twake.models import DocumentGestures, Grant
 
 from .conftest import S2S_TOKEN
 
@@ -42,7 +45,7 @@ def drive_grants(doc):
     return list(Grant.objects.filter(document=doc, source_id=DRIVE["source_id"]))
 
 
-def in_thread(work):
+def in_thread(work, name=None, start=True):
     """Run `work` in a thread of its own, with a connection of its own."""
 
     def run():
@@ -51,8 +54,9 @@ def in_thread(work):
         finally:
             connection.close()
 
-    thread = threading.Thread(target=run)
-    thread.start()
+    thread = threading.Thread(target=run, name=name)
+    if start:
+        thread.start()
     return thread
 
 
@@ -110,29 +114,33 @@ def leave(doc):
     return move(doc, EXIT, left=DRIVE["source_id"])
 
 
-@pytest.mark.parametrize("order", ["in order", "reversed", "together"])
-def test_an_entry_and_an_exit_handled_by_two_replicas_leave_no_grant(doc, order):
-    start = threading.Barrier(2)
+@pytest.mark.parametrize("first", ["entry", "exit"])
+def test_an_entry_and_an_exit_forced_to_cross_leave_no_grant(doc, first):
+    """Both moves are inside the gesture at the same time and the entry acts
+    last: only the lock on the dates of the document orders them."""
+    # Once the row exists, only the lock orders the moves: creating it at the
+    # same time already makes one wait for the other
+    DocumentGestures.objects.create(document=doc)
+    barrier = threading.Barrier(2)
+    original = views.do_gesture
 
-    def replica(gesture):
-        def work():
-            if order == "together":
-                start.wait(10)
-            gesture(doc)
+    def crossing(*args, **kwargs):
+        try:
+            barrier.wait(timeout=1.5)
+        except threading.BrokenBarrierError:
+            pass
+        if threading.current_thread().name == "entry":
+            time.sleep(0.5)
+        return original(*args, **kwargs)
 
-        return work
-
-    entry, exit_ = replica(enter), replica(leave)
-    if order == "together":
-        threads = [in_thread(entry), in_thread(exit_)]
-    elif order == "in order":
-        threads = [in_thread(entry)]
-        threads[0].join()
-        threads.append(in_thread(exit_))
-    else:
-        threads = [in_thread(exit_)]
-        threads[0].join()
-        threads.append(in_thread(entry))
-    for thread in threads:
-        thread.join()
+    threads = {}
+    for name, gesture in (("entry", enter), ("exit", leave)):
+        threads[name] = in_thread(lambda gesture=gesture: gesture(doc), name, start=False)
+    order = ["entry", "exit"] if first == "entry" else ["exit", "entry"]
+    with mock.patch.object(views, "do_gesture", crossing):
+        for name in order:
+            threads[name].start()
+            time.sleep(0.05)
+        for thread in threads.values():
+            thread.join()
     assert drive_grants(doc) == []
