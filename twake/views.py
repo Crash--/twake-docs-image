@@ -1085,7 +1085,9 @@ def source_members(request):
             Grant.objects.select_for_update()
             .select_related("document")
             .filter(source_kind=data["source_kind"], source_id=data["source_id"])
-            .order_by("pk")
+            # The documents are locked with their grants: in the same order by
+            # every call, so two sources changed at once do not deadlock
+            .order_by("document_id", "pk")
         ):
             rows = {row.email: row for row in grant.members.all()}
             for item in data.get("add", []):
