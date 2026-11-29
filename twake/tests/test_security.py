@@ -1,14 +1,23 @@
 """The rules that keep a person inside what their organization and their role
 give them, from the code review of the twake app."""
 
+import datetime
+import uuid
+from unittest import mock
+
 from django.core import mail
+from django.utils import timezone
 
 import pytest
 from rest_framework.test import APIClient
 
 from core import factories, models
 
-from twake.models import Grant, ManagedAccess, WorkplaceUser
+from twake import events, views
+from twake.models import Grant, ManagedAccess, Outbox, WorkplaceUser
+from twake.relay import Relay, purge_sent
+
+from .conftest import outbox
 
 pytestmark = pytest.mark.django_db
 
@@ -286,3 +295,228 @@ def test_the_grant_of_a_drive_is_not_changed_from_the_modal(doc, alice, drive):
     assert client_of(alice).delete(url).status_code == 403
     drive.refresh_from_db()
     assert drive.role == "editor"
+
+
+# C1: the role of an owner is changed only by an owner, never the last one
+
+
+@pytest.fixture
+def carol(doc):
+    carol = factories.UserFactory(sub="carol", email="carol@example.com")
+    factories.UserDocumentAccessFactory(document=doc, user=carol, role="administrator")
+    return carol
+
+
+def share(user, doc, email, role):
+    return client_of(user).post(
+        f"{API}documents/{doc.pk}/accesses/", {"email": email, "role": role}, format="json"
+    )
+
+
+def test_an_administrator_cannot_demote_an_owner(doc, alice, carol):
+    assert share(carol, doc, alice.email, "reader").status_code == 403
+    assert doc.get_role(alice) == "owner"
+
+
+def test_the_last_owner_cannot_demote_themself(doc, alice):
+    assert share(alice, doc, alice.email, "reader").status_code == 403
+    assert doc.get_role(alice) == "owner"
+
+
+def test_an_owner_demotes_another_owner(doc, alice, bob):
+    factories.UserDocumentAccessFactory(document=doc, user=bob, role="owner")
+    assert share(alice, doc, bob.email, "editor").status_code == 200
+    assert doc.get_role(bob) == "editor"
+
+
+def test_an_administrator_changes_the_role_of_an_editor(doc, carol, bob):
+    factories.UserDocumentAccessFactory(document=doc, user=bob, role="editor")
+    assert share(carol, doc, bob.email, "reader").status_code == 200
+    assert doc.get_role(bob) == "reader"
+
+
+# C2: the reach "authenticated" is refused whatever the form of the request
+
+
+@pytest.mark.parametrize(
+    "upper, form",
+    [(False, "json"), (True, "json"), (False, "multipart")],
+    ids=["json", "uppercase id", "form body"],
+)
+def test_the_authenticated_reach_is_refused(doc, alice, upper, form):
+    document_id = str(doc.pk).upper() if upper else str(doc.pk)
+    response = client_of(alice).put(
+        f"/api/v1.0/documents/{document_id}/link-configuration/",
+        {"link_reach": "authenticated", "link_role": "reader"},
+        format=form,
+    )
+    assert response.status_code == 400
+    doc.refresh_from_db()
+    assert doc.link_reach == "restricted"
+
+
+def test_a_move_with_an_uppercase_id_is_caught(alice):
+    root = factories.DocumentFactory(users=[(alice, "owner")], link_reach="restricted")
+    target = factories.DocumentFactory(users=[(alice, "owner")], link_reach="restricted")
+    child = factories.DocumentFactory(parent=root)
+    response = client_of(alice).post(
+        f"/api/v1.0/documents/{str(child.pk).upper()}/move/",
+        {"target_document_id": str(target.pk), "position": "first-child"},
+        format="json",
+    )
+    assert response.status_code == 200
+    assert [r.data["id"] for r in outbox(events.DOCUMENT_MOVED)] == [str(child.pk)]
+
+
+def test_the_public_reach_is_kept(doc, alice):
+    response = client_of(alice).put(
+        f"/api/v1.0/documents/{doc.pk}/link-configuration/",
+        {"link_reach": "public", "link_role": "reader"},
+        format="json",
+    )
+    assert response.status_code == 200
+
+
+def test_a_document_already_open_to_the_authenticated_is_still_saved(alice):
+    doc = factories.DocumentFactory(link_reach="authenticated", users=[(alice, "owner")])
+    doc.title = "Renamed"
+    doc.save()
+    doc.refresh_from_db()
+    assert doc.title == "Renamed"
+
+
+# C3: the service token acts for a person on the one route that needs it
+
+
+def test_the_service_token_cannot_trash_a_document_on_the_public_api(doc, on_behalf, alice):
+    response = on_behalf(alice).delete(f"/api/v1.0/documents/{doc.pk}/")
+    assert response.status_code in (401, 403)
+    doc.refresh_from_db()
+    assert doc.deleted_at is None
+
+
+def test_the_service_token_cannot_share_on_the_public_api(doc, on_behalf, alice, bob):
+    response = on_behalf(alice).post(
+        f"/api/v1.0/documents/{doc.pk}/accesses/",
+        {"user_id": str(bob.pk), "role": "reader"},
+        format="json",
+    )
+    assert response.status_code in (401, 403)
+    assert doc.get_role(bob) is None
+
+
+def test_the_service_token_still_reads_a_document_for_a_person(doc, on_behalf, alice):
+    response = on_behalf(alice).get(f"/api/v1.0/documents/{doc.pk}/")
+    assert response.status_code == 200
+    assert response.json()["user_role"] == "owner"
+
+
+def test_a_deactivated_account_is_refused(doc, on_behalf, alice):
+    alice.is_active = False
+    alice.save()
+    assert on_behalf(alice).get(f"/api/v1.0/documents/{doc.pk}/").status_code in (401, 403)
+
+
+@pytest.mark.parametrize("token", ["wrong", "é-not-ascii"])
+def test_a_wrong_token_is_refused(doc, alice, token):
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}", HTTP_X_USER_SUB="alice")
+    assert client.get(f"/api/v1.0/documents/{doc.pk}/").status_code in (401, 403)
+    admin = APIClient()
+    admin.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+    assert admin.get("/twake/grants/").status_code in (401, 403)
+
+
+# C8: sharing again after an invitation expired sends a new one
+
+
+def expire(invitation, settings):
+    models.Invitation.objects.filter(pk=invitation.pk).update(
+        created_at=timezone.now()
+        - datetime.timedelta(seconds=settings.INVITATION_VALIDITY_DURATION + 60)
+    )
+
+
+def test_sharing_again_after_expiry_sends_a_new_invitation(doc, alice, settings, locmem_mail):
+    invitation = models.Invitation.objects.create(
+        email=DAVE["email"], document=doc, role="reader", issuer=alice
+    )
+    expire(invitation, settings)
+    mail.outbox.clear()
+    response = share(alice, doc, DAVE["email"], "reader")
+    assert response.status_code == 201
+    assert len(mail.outbox) == 1
+    assert not models.Invitation.objects.get(document=doc).is_expired
+
+
+def test_a_grant_sends_a_new_invitation_after_expiry(admin_client, doc, group, settings, locmem_mail):
+    put_members(admin_client, group, T0, [DAVE])
+    expire(models.Invitation.objects.get(document=doc), settings)
+    mail.outbox.clear()
+    put_members(admin_client, group, T1, [{**DAVE, "read_only": True}])
+    assert len(mail.outbox) == 1
+    invitation = models.Invitation.objects.get(document=doc)
+    assert not invitation.is_expired
+    assert invitation.role == "reader"
+    assert dave_converts(admin_client, doc) == "reader"
+
+
+def dave_converts(admin_client, doc):
+    return doc.get_role(sign_up_by_the_side_service(admin_client))
+
+
+# C6: the relay publishes with confirmation and purges what it sent
+
+
+def test_the_relay_asks_the_broker_to_confirm():
+    with mock.patch("twake.relay.Connection") as connection:
+        Relay(url="amqp://broker").producer()
+    assert connection.call_args.kwargs["transport_options"] == {"confirm_publish": True}
+
+
+def test_the_sent_rows_are_purged_after_a_week():
+    old = timezone.now() - datetime.timedelta(days=8)
+    recent = timezone.now() - datetime.timedelta(days=1)
+    sent_long_ago = Outbox.objects.create(type="t", data={}, sent_at=old)
+    sent_yesterday = Outbox.objects.create(type="t", data={}, sent_at=recent)
+    pending = Outbox.objects.create(type="t", data={})
+    Outbox.objects.filter(pk=pending.pk).update(time=old)
+    assert purge_sent() == 1
+    assert set(Outbox.objects.values_list("pk", flat=True)) == {
+        sent_yesterday.pk,
+        pending.pk,
+    }
+    assert not Outbox.objects.filter(pk=sent_long_ago.pk).exists()
+
+
+# C7: every call locks the documents in the same order
+
+
+def test_the_members_of_a_source_lock_the_documents_in_their_order(admin_client, alice):
+    first, second = sorted(
+        (factories.DocumentFactory(users=[(alice, "owner")]) for _ in range(2)),
+        key=lambda d: d.pk,
+    )
+    for grant_id, document in (("f" * 32, first), ("0" * 32, second)):
+        Grant.objects.create(
+            id=uuid.UUID(grant_id),
+            document=document,
+            source_kind="group",
+            source_id=ACME_RH,
+            role="reader",
+        )
+    locked = []
+    original = views.recompute_accesses
+
+    def recording(document, **kwargs):
+        locked.append(document.pk)
+        return original(document, **kwargs)
+
+    with mock.patch.object(views, "recompute_accesses", recording):
+        response = admin_client.post(
+            "/twake/grants/members/",
+            {"source_kind": "group", "source_id": ACME_RH, "at": T0, "add": [DAVE]},
+            format="json",
+        )
+    assert response.status_code == 200
+    assert locked == [first.pk, second.pk]
