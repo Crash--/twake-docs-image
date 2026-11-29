@@ -121,3 +121,40 @@ def test_list_grants_filters_by_source_and_paginates(doc, admin_client):
 
 def test_list_grants_needs_the_service_token(session_client):
     assert session_client.get("/twake/grants/").status_code in (401, 403)
+
+
+def pose_drive_grant(client, doc, **extra):
+    return client.post(
+        f"/twake/documents/{doc.pk}/grants/",
+        {"source_id": DRIVE, "role": "editor", "owner_instance": "acme.example.net", **extra},
+        format="json",
+    )
+
+
+def move_at(client, doc, as_of):
+    return client.post(
+        f"/twake/documents/{doc.pk}/gestures/apply/",
+        {"field": "move", "as_of": as_of, "sub": "alice", "left": DRIVE},
+        format="json",
+    )
+
+
+def test_a_drive_grant_older_than_the_last_move_is_not_posed(doc, admin_client):
+    """The echo of an entry handled after the move that took the document out."""
+    assert move_at(admin_client, doc, "2026-11-28T10:00:02Z").status_code == 200
+    for as_of in ("2026-11-28T10:00:01Z", "2026-11-28T10:00:02Z"):
+        response = pose_drive_grant(admin_client, doc, as_of=as_of)
+        assert (response.status_code, response.json()) == (409, {"applied": False})
+    assert not Grant.objects.filter(document=doc).exists()
+
+
+def test_a_drive_grant_newer_than_the_last_move_is_posed(doc, admin_client):
+    move_at(admin_client, doc, "2026-11-28T10:00:02Z")
+    response = pose_drive_grant(admin_client, doc, as_of="2026-11-28T10:00:03Z")
+    assert response.status_code == 201
+    assert Grant.objects.filter(document=doc, source_id=DRIVE).count() == 1
+
+
+def test_a_drive_grant_without_a_date_is_posed_as_before(doc, admin_client):
+    move_at(admin_client, doc, "2026-11-28T10:00:02Z")
+    assert pose_drive_grant(admin_client, doc).status_code == 201

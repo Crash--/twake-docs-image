@@ -170,6 +170,12 @@ class ManagedAccessesSerializer(serializers.Serializer):
     accesses = ManagedAccessItemSerializer(many=True)
 
 
+class GrantAsOfSerializer(serializers.Serializer):
+    """The date of the event that makes the side service pose a drive grant."""
+
+    as_of = serializers.DateTimeField(required=False)
+
+
 class ArrivedDriveSerializer(serializers.Serializer):
     """The shared drive a pointer moved into."""
 

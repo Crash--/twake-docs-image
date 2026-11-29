@@ -676,7 +676,19 @@ def admin_create_grant(request, document_id):
     """A shared drive grant, posed by the side service when a pointer enters a
     shared drive. The side service is the only one who knows the drive."""
     document = document_or_404(document_id)
-    serializer, created = ensure_drive_grant(document, request.data)
+    stamp = serializers.GrantAsOfSerializer(data=request.data)
+    stamp.is_valid(raise_exception=True)
+    as_of = stamp.validated_data.get("as_of")
+    # With a date, the grant and the move date it is checked against are read and
+    # written under the same lock
+    with transaction.atomic():
+        if as_of:
+            kept, _ = DocumentGestures.objects.select_for_update().get_or_create(
+                document=document
+            )
+            if kept.moved_at and kept.moved_at >= as_of:
+                return not_applied(status.HTTP_409_CONFLICT)
+        serializer, created = ensure_drive_grant(document, request.data)
     return Response(
         serializer.data,
         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
