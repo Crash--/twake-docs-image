@@ -1,12 +1,14 @@
 """The rules that keep a person inside what their organization and their role
 give them, from the code review of the twake app."""
 
+from django.core import mail
+
 import pytest
 from rest_framework.test import APIClient
 
-from core import factories
+from core import factories, models
 
-from twake.models import Grant, WorkplaceUser
+from twake.models import Grant, ManagedAccess, WorkplaceUser
 
 pytestmark = pytest.mark.django_db
 
@@ -135,3 +137,98 @@ def test_a_person_with_a_role_sees_the_whole_grant(doc, group, bob):
 def test_a_stranger_cannot_list_the_grants_of_a_restricted_document(doc, group):
     stranger = factories.UserFactory(sub="mallory", email="mallory@other.example")
     assert client_of(stranger).get(f"{API}documents/{doc.pk}/grants/").status_code == 403
+
+
+# B2: the invitations a grant poses for members without an account
+
+
+T0 = "2026-11-27T10:00:00.000Z"
+T1 = "2026-11-27T10:00:01.000Z"
+T2 = "2026-11-27T10:00:02.000Z"
+DAVE = {"email": "dave@example.com", "sub": "dave", "workplace_fqdn": "dave.example.net"}
+
+
+@pytest.fixture
+def locmem_mail(settings):
+    settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+
+
+def put_members(admin_client, grant, as_of, members):
+    response = admin_client.put(
+        f"/twake/grants/{grant.pk}/members/",
+        {"as_of": as_of, "members": members},
+        format="json",
+    )
+    assert response.status_code == 200, response.json()
+
+
+def sign_up_by_the_side_service(admin_client):
+    admin_client.post("/twake/users/", {"sub": "dave", "email": DAVE["email"]}, format="json")
+    return models.User.objects.get(sub="dave")
+
+
+def sign_up_at_the_first_login():
+    return models.User.objects.create(sub="dave", email="Dave@example.com", password="!")
+
+
+SIGN_UPS = {
+    "side service": sign_up_by_the_side_service,
+    "first login": lambda admin_client: sign_up_at_the_first_login(),
+}
+
+
+@pytest.mark.parametrize("sign_up", SIGN_UPS.values(), ids=SIGN_UPS.keys())
+def test_a_member_who_left_before_signing_up_gets_no_access(
+    admin_client, doc, group, sign_up
+):
+    put_members(admin_client, group, T0, [DAVE])
+    assert models.Invitation.objects.filter(email=DAVE["email"], document=doc).exists()
+    put_members(admin_client, group, T1, [])
+    assert not models.Invitation.objects.filter(document=doc).exists()
+    assert doc.get_role(sign_up(admin_client)) is None
+
+
+@pytest.mark.parametrize("sign_up", SIGN_UPS.values(), ids=SIGN_UPS.keys())
+def test_a_converted_invitation_goes_with_the_group(
+    admin_client, doc, group, sign_up, locmem_mail
+):
+    put_members(admin_client, group, T0, [DAVE])
+    mail.outbox.clear()
+    dave = sign_up(admin_client)
+    assert doc.get_role(dave) == "editor"
+    assert ManagedAccess.objects.get(access__user=dave).previous_role == ""
+    assert not mail.outbox, "the member had their email with the invitation"
+    put_members(admin_client, group, T1, [DAVE])
+    put_members(admin_client, group, T2, [])
+    assert doc.get_role(dave) is None
+
+
+def test_a_direct_invitation_stays_when_the_group_goes(admin_client, doc, alice, group):
+    models.Invitation.objects.create(
+        email=DAVE["email"], document=doc, role="reader", issuer=alice
+    )
+    put_members(admin_client, group, T0, [DAVE])
+    put_members(admin_client, group, T1, [])
+    assert models.Invitation.objects.get(document=doc).role == "reader"
+
+
+def test_a_direct_invitation_is_given_back_after_the_group(admin_client, doc, alice, group):
+    models.Invitation.objects.create(
+        email=DAVE["email"], document=doc, role="reader", issuer=alice
+    )
+    put_members(admin_client, group, T0, [DAVE])
+    dave = sign_up_at_the_first_login()
+    assert doc.get_role(dave) == "editor"
+    put_members(admin_client, group, T1, [])
+    assert doc.get_role(dave) == "reader"
+
+
+def test_sharing_by_hand_makes_a_grant_invitation_direct(admin_client, doc, alice, group):
+    put_members(admin_client, group, T0, [DAVE])
+    client_of(alice).post(
+        f"{API}documents/{doc.pk}/accesses/",
+        {"email": DAVE["email"], "role": "commenter"},
+        format="json",
+    )
+    put_members(admin_client, group, T1, [])
+    assert models.Invitation.objects.get(document=doc).role == "commenter"

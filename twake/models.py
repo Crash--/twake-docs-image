@@ -5,7 +5,7 @@ import uuid
 from django.db import models
 
 from core.choices import RoleChoices
-from core.models import Document, DocumentAccess, User
+from core.models import Document, DocumentAccess, Invitation, User
 
 
 class Outbox(models.Model):
@@ -186,3 +186,19 @@ class ManagedAccess(models.Model):
 
     def __str__(self):
         return f"managed {self.access_id} (was {self.previous_role or 'nothing'})"
+
+
+class ManagedInvitation(models.Model):
+    """An invitation the side service posed because of grants, for a member
+    without a Docs account: taken back with the grant, never converted into a
+    direct access."""
+
+    invitation = models.OneToOneField(
+        Invitation, on_delete=models.CASCADE, related_name="twake_managed"
+    )
+
+    class Meta:
+        db_table = "twake_managed_invitation"
+
+    def __str__(self):
+        return f"managed {self.invitation_id}"

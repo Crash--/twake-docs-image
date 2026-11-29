@@ -11,4 +11,4 @@ class TwakeConfig(AppConfig):
 
     def ready(self):
         # pylint: disable=import-outside-toplevel, unused-import
-        from . import events  # noqa: PLC0415
+        from . import events, rules  # noqa: PLC0415

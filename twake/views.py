@@ -44,6 +44,7 @@ from .models import (
     Grant,
     GrantMember,
     ManagedAccess,
+    ManagedInvitation,
     SourceKind,
     WorkplaceUser,
 )
@@ -193,6 +194,8 @@ def share_by_email(request, document_id):
     invitation, created = models.Invitation.objects.get_or_create(
         email=email, document=document, defaults={"role": role, "issuer": request.user}
     )
+    # Given by hand, the invitation is direct from now on, as an access is
+    ManagedInvitation.objects.filter(invitation=invitation).delete()
     if created:
         document.send_invitation_email(
             email, role, request.user, request.user.language or settings.LANGUAGE_CODE
@@ -750,6 +753,11 @@ def admin_delete_grant(request, document_id, grant_id):
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+def is_managed(invitation):
+    """Whether a grant posed this invitation."""
+    return ManagedInvitation.objects.filter(invitation=invitation).exists()
+
+
 class ManagedAccessesSync:
     """One pass of `managed_accesses`, see the view."""
 
@@ -788,6 +796,11 @@ class ManagedAccessesSync:
         for email, entry in self.managed.items():
             if email not in self.wanted:
                 self.take_back(email, entry)
+        for invitation in models.Invitation.objects.filter(
+            document=self.document, twake_managed__isnull=False
+        ):
+            if invitation.email.lower() not in self.wanted:
+                invitation.delete()
         return self.report
 
     def email_sharing(self, email, role, language):
@@ -801,9 +814,10 @@ class ManagedAccessesSync:
             email=email, document=self.document, defaults={"role": role}
         )
         if was_created:
+            ManagedInvitation.objects.create(invitation=invitation)
             self.report["invited"].append(email)
             self.email_sharing(email, role, self.sender and self.sender.language)
-        elif invitation.role != role:
+        elif is_managed(invitation) and invitation.role != role:
             invitation.role = role
             invitation.save(update_fields=["role", "updated_at"])
 
@@ -814,14 +828,30 @@ class ManagedAccessesSync:
             document=self.document, user=user
         ).first()
         if access is None:
+            # The invitation of the member becomes their access: a direct one
+            # is the direct role to give back, one of a grant is no role at all
+            invitation = models.Invitation.objects.filter(
+                document=self.document, email__iexact=user.email
+            ).first()
+            previous = ""
+            if invitation and not is_managed(invitation) and not invitation.is_expired:
+                previous = invitation.role
+            if invitation:
+                invitation.delete()
             access = models.DocumentAccess.objects.create(
-                document=self.document, user=user, role=role
+                document=self.document,
+                user=user,
+                role=RoleChoices.max(role, previous or role),
             )
-            ManagedAccess.objects.create(access=access, previous_role="")
-            events.mark_access_managed(access)
+            ManagedAccess.objects.create(access=access, previous_role=previous)
+            if not previous:
+                events.mark_access_managed(access)
             self.report["created"].append(email)
-            language = user.language or (self.sender and self.sender.language)
-            self.email_sharing(user.email, role, language or settings.LANGUAGE_CODE)
+            if invitation is None:
+                language = user.language or (self.sender and self.sender.language)
+                self.email_sharing(
+                    user.email, role, language or settings.LANGUAGE_CODE
+                )
             return
         entry = self.managed.get(email)
         if entry is None:
