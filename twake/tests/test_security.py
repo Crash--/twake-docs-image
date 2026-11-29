@@ -355,17 +355,34 @@ def test_the_authenticated_reach_is_refused(doc, alice, upper, form):
     assert doc.link_reach == "restricted"
 
 
-def test_a_move_with_an_uppercase_id_is_caught(alice):
-    root = factories.DocumentFactory(users=[(alice, "owner")], link_reach="restricted")
+ID_FORMS = {
+    "lowercase": str,
+    "uppercase": lambda pk: str(pk).upper(),
+    "braces": lambda pk: f"{{{pk}}}",
+    "no dashes": lambda pk: pk.hex,
+    "urn": lambda pk: pk.urn,
+}
+
+
+@pytest.mark.parametrize("form", ID_FORMS.values(), ids=ID_FORMS.keys())
+def test_a_move_by_any_id_the_route_takes_is_caught(
+    admin_client, doc, alice, group, bob, form
+):
     target = factories.DocumentFactory(users=[(alice, "owner")], link_reach="restricted")
-    child = factories.DocumentFactory(parent=root)
+    put_members(admin_client, group, T0, [{"email": bob.email, "sub": "bob"}, DAVE])
+    assert doc.get_role(bob) == "editor"
+    document_id = form(doc.pk)
     response = client_of(alice).post(
-        f"/api/v1.0/documents/{str(child.pk).upper()}/move/",
+        f"/api/v1.0/documents/{document_id}/move/",
         {"target_document_id": str(target.pk), "position": "first-child"},
         format="json",
     )
-    assert response.status_code == 200
-    assert [r.data["id"] for r in outbox(events.DOCUMENT_MOVED)] == [str(child.pk)]
+    assert response.status_code == 200, response.content
+    doc.refresh_from_db()
+    assert doc.get_role(bob) == "editor"
+    assert ManagedAccess.objects.get(access__user=bob).previous_role == ""
+    assert models.Invitation.objects.filter(document=doc, email=DAVE["email"]).exists()
+    assert [r.data["id"] for r in outbox(events.DOCUMENT_MOVED)] == [str(doc.pk)]
 
 
 def test_the_public_reach_is_kept(doc, alice):
