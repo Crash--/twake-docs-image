@@ -1,5 +1,6 @@
 """Publishes the outbox on RabbitMQ, as CloudEvents on a topic exchange."""
 
+import datetime
 import logging
 import time
 
@@ -15,6 +16,16 @@ from .models import Outbox
 logger = logging.getLogger(__name__)
 
 BATCH = 100
+KEPT_SENT = datetime.timedelta(days=7)
+PURGE_EVERY_SECONDS = 3600
+
+
+def purge_sent():
+    """Delete the rows sent more than a week ago. Returns how many."""
+    deleted, _ = Outbox.objects.filter(
+        sent_at__lt=timezone.now() - KEPT_SENT
+    ).delete()
+    return deleted
 
 
 def cloud_event(row):
@@ -45,7 +56,11 @@ class Relay:
     def producer(self):
         """A producer on a connection opened once, reopened after a failure."""
         if self.connection is None:
-            self.connection = Connection(self.url)
+            # A publication the broker refuses raises, so the batch is rolled
+            # back and published again
+            self.connection = Connection(
+                self.url, transport_options={"confirm_publish": True}
+            )
             self.connection.ensure_connection(max_retries=3)
         return self.connection.Producer()
 
@@ -83,8 +98,12 @@ class Relay:
 
     def run_forever(self, interval=0.5):
         """Poll the outbox until the process is stopped."""
+        purged_at = 0.0
         while True:
             try:
+                if time.monotonic() - purged_at >= PURGE_EVERY_SECONDS:
+                    purge_sent()
+                    purged_at = time.monotonic()
                 n = self.publish_pending()
             except Exception:
                 logger.exception("outbox relay: publication failed, retrying")
