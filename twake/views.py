@@ -179,6 +179,12 @@ def share_by_email(request, document_id):
             )
             created = True
         else:
+            # The rules of the access route of Docs: an owner is changed by an
+            # owner only, and never the last owner of a root
+            if access.role != role and role not in access.get_abilities(
+                request.user
+            )["set_role_to"]:
+                raise exceptions.PermissionDenied("This role cannot be set.")
             # The same person again: one line, the new role (story P13). Given
             # by hand, the access is direct from now on, whatever the grants
             # that posed it (stories G4, S7).
@@ -191,8 +197,8 @@ def share_by_email(request, document_id):
             {"kind": "access", "id": str(access.pk), "role": access.role},
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
-    invitation, created = models.Invitation.objects.get_or_create(
-        email=email, document=document, defaults={"role": role, "issuer": request.user}
+    invitation, created = fresh_invitation(
+        email, document, {"role": role, "issuer": request.user}
     )
     # Given by hand, the invitation is direct from now on, as an access is
     ManagedInvitation.objects.filter(invitation=invitation).delete()
@@ -206,6 +212,20 @@ def share_by_email(request, document_id):
     return Response(
         {"kind": "invitation", "id": str(invitation.pk), "role": invitation.role},
         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+    )
+
+
+def fresh_invitation(email, document, defaults):
+    """The invitation of an email to a document, created when there is none or
+    when it expired: Docs no longer converts an expired one."""
+    invitation = models.Invitation.objects.filter(email=email, document=document).first()
+    if invitation is not None and not invitation.is_expired:
+        return invitation, False
+    if invitation is not None:
+        invitation.delete()
+    return (
+        models.Invitation.objects.create(email=email, document=document, **defaults),
+        True,
     )
 
 
@@ -816,8 +836,8 @@ class ManagedAccessesSync:
     def invite(self, email, role):
         """No Docs account yet: an invitation, converted at the account creation."""
         self.report["unknown"].append(email)
-        invitation, was_created = models.Invitation.objects.get_or_create(
-            email=email, document=self.document, defaults={"role": role}
+        invitation, was_created = fresh_invitation(
+            email, self.document, {"role": role}
         )
         if was_created:
             ManagedInvitation.objects.create(invitation=invitation)
