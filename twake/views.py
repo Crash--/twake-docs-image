@@ -539,7 +539,7 @@ def apply_gesture(request, document_id):
         return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
     user = None
     if data.get("sub"):
-        user = models.User.objects.filter(sub=data["sub"]).first()
+        user = models.User.objects.filter(sub=data["sub"], is_active=True).first()
         if user is None:
             return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
     column = GESTURE_DATES[data["field"]]
@@ -584,7 +584,7 @@ def copy_document(request, document_id):
     source = models.Document.objects.filter(pk=document_id).first()
     if source is None:
         return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
-    user = models.User.objects.filter(sub=data["sub"]).first()
+    user = models.User.objects.filter(sub=data["sub"], is_active=True).first()
     if user is None:
         return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
     if not source.get_abilities(user)["duplicate"]:

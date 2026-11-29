@@ -78,6 +78,14 @@ def test_a_person_who_cannot_read_is_refused(admin_client, doc):
     assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
 
 
+def test_a_deactivated_person_copies_nothing(admin_client, doc, alice):
+    alice.is_active = False
+    alice.save()
+    response = copy(admin_client, doc)
+    assert (response.status_code, response.json()["reason"]) == (404, "no_user")
+    assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
+
+
 def test_an_unknown_document_or_person_says_why(admin_client, doc):
     response = copy(admin_client, doc, sub="nobody")
     assert (response.status_code, response.json()["reason"]) == (404, "no_user")
