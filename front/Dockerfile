@@ -2,7 +2,8 @@
 # The front of Docs built from the feat/docs-in-drive-docs branch (Twake bar,
 # share dialog of the Workplace, intent service page), served by the nginx of
 # the upstream front image. Build context: the `out/` directory of
-# `yarn build` in src/frontend/apps/impress.
+# `NEXT_PUBLIC_TWAKE_PLATFORM=true yarn build` in src/frontend/apps/impress;
+# without that variable the build is a plain Docs, with no Twake bar.
 FROM lasuite/impress-frontend:v6.0.4
 COPY --chown=1000:1000 . /app/
 
