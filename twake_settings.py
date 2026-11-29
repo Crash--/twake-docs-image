@@ -81,6 +81,12 @@ class Development(TwakeMixin, impress.Development):
 class Production(TwakeMixin, impress.Production):
     """Production settings with the twake app."""
 
+    # The side service calls the admin routes on the process itself, over plain
+    # http, as the probes are: a redirect to https is a call that fails. They
+    # are not served by the front proxy. Kept a list: upstream appends /metrics
+    # to it in place.
+    SECURE_REDIRECT_EXEMPT = [*impress.Production.SECURE_REDIRECT_EXEMPT, "^twake/"]
+
 
 class Test(TwakeMixin, impress.Test):
     """Test settings with the twake app."""
