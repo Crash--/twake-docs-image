@@ -269,7 +269,9 @@ def test_link_reach_authenticated_is_refused(alice, session_client):
     doc = factories.DocumentFactory(users=[(alice, "owner")], link_reach="restricted")
     url = f"/api/v1.0/documents/{doc.pk}/link-configuration/"
 
-    response = session_client.put(url, {"link_reach": "authenticated"}, format="json")
+    response = session_client.put(
+        url, {"link_reach": "authenticated", "link_role": "reader"}, format="json"
+    )
     assert response.status_code == 400
     assert "link_reach" in response.json()
     doc.refresh_from_db()

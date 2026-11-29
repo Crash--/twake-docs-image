@@ -3,7 +3,28 @@
 from django.db.models import signals
 from django.dispatch import receiver
 
+from rest_framework.exceptions import ValidationError
+
 from core import models
+from core.choices import LinkReachChoices
+
+
+@receiver(signals.pre_save, sender=models.Document)
+def link_reach_saving(sender, instance, **kwargs):
+    """On the platform a link is private or public, never open to every
+    signed-in person of every organization. Checked on the value the link
+    route of Docs saves, whatever the form of the request; a document that
+    already has this reach is still saved."""
+    if (
+        instance.link_reach == LinkReachChoices.AUTHENTICATED
+        and not instance._state.adding  # noqa: SLF001  # pylint: disable=protected-access
+        and models.Document.objects.filter(pk=instance.pk)
+        .exclude(link_reach=LinkReachChoices.AUTHENTICATED)
+        .exists()
+    ):
+        raise ValidationError(
+            {"link_reach": ["This reach is not available on the platform."]}
+        )
 
 
 
