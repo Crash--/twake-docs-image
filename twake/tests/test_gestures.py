@@ -285,6 +285,103 @@ def test_a_move_without_a_person_swaps_the_grant_of_the_drive_it_left(
     assert drive_ids(doc) == ["drive-x"]
 
 
+@pytest.fixture
+def in_drive_x(admin_client, doc):
+    """The document sits in drive X, so the rule of the drive left would let a
+    move without a person through."""
+    apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
+    return doc
+
+
+Y = {**DRIVE, "source_id": "drive-y"}
+
+
+def test_a_move_by_a_reader_named_by_email_is_refused_in_an_organization(
+    admin_client, in_drive_x
+):
+    """Bob reads the document and is a member of both drives."""
+    response = move_without_person(
+        admin_client,
+        in_drive_x,
+        as_of=T2,
+        left="drive-x",
+        arrived=Y,
+        author_email="Bob@Example.com",
+    )
+    assert (response.status_code, response.json()) == (
+        403,
+        {"applied": False, "reason": "forbidden"},
+    )
+    assert drive_ids(in_drive_x) == ["drive-x"]
+    assert date_of(in_drive_x, "moved_at") == "2026-11-28T10:00:00"
+
+
+def test_a_move_by_a_reader_is_refused_when_the_owner_of_the_instance_is_given(
+    admin_client, in_drive_x
+):
+    response = apply(
+        admin_client,
+        in_drive_x,
+        field="move",
+        as_of=T2,
+        left="drive-x",
+        arrived=Y,
+        author_email="bob@example.com",
+    )
+    assert response.status_code == 403
+    assert drive_ids(in_drive_x) == ["drive-x"]
+
+
+def test_an_author_unknown_to_docs_cannot_move(admin_client, in_drive_x):
+    response = move_without_person(
+        admin_client, in_drive_x, as_of=T2, arrived=Y, author_email="nobody@example.com"
+    )
+    assert response.status_code == 403
+    assert drive_ids(in_drive_x) == ["drive-x"]
+
+
+def test_a_move_by_a_manager_named_by_email_is_applied(admin_client, in_drive_x):
+    response = move_without_person(
+        admin_client,
+        in_drive_x,
+        as_of=T2,
+        left="drive-x",
+        arrived=Y,
+        author_email="ALICE@example.com",
+    )
+    assert response.status_code == 200
+    assert drive_ids(in_drive_x) == ["drive-y"]
+    both = apply(
+        admin_client,
+        in_drive_x,
+        field="move",
+        as_of=T3,
+        left="drive-y",
+        arrived=DRIVE,
+        author_email="alice@example.com",
+    )
+    assert both.status_code == 200
+    assert drive_ids(in_drive_x) == ["drive-x"]
+
+
+def test_a_deactivated_person_makes_no_gesture(admin_client, in_drive_x, alice):
+    alice.is_active = False
+    alice.save()
+    for payload in (
+        {"sub": "alice", "field": "title", "title": "Hi", "as_of": T2},
+        {"sub": "alice", "field": "move", "as_of": T2, "left": "drive-x"},
+    ):
+        response = admin_client.post(
+            f"/twake/documents/{in_drive_x.pk}/gestures/apply/", payload, format="json"
+        )
+        assert (response.status_code, response.json()["reason"]) == (404, "no_user")
+    response = move_without_person(
+        admin_client, in_drive_x, as_of=T2, left="drive-x", author_email="alice@example.com"
+    )
+    assert (response.status_code, response.json()["reason"]) == (403, "forbidden")
+    assert drive_ids(in_drive_x) == ["drive-x"]
+
+
 def test_an_exit_without_a_person_only_removes(admin_client, doc):
     apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
     response = move_without_person(admin_client, doc, as_of=T2, left="drive-x")

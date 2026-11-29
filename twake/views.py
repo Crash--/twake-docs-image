@@ -480,7 +480,9 @@ def has_drive_grant(document, source_id):
     ).exists()
 
 
-def do_gesture(field, document, user, title=None, left=None, arrived=None):
+def do_gesture(
+    field, document, user, title=None, left=None, arrived=None, author_email=None
+):
     """Do a gesture as the API of Docs does it for this user. Returns the
     response that refuses it, None when done or when there is nothing to do.
     A move has no person when it happens in the drive of an organization."""
@@ -508,7 +510,15 @@ def do_gesture(field, document, user, title=None, left=None, arrived=None):
     elif field == "move":
         if user is not None and not can_manage(document, user):
             return forbidden
-        if user is None and arrived and not (
+        if author_email:
+            # The person who did the move in Drive, who may be neither the
+            # owner of the instance nor known to Docs
+            author = models.User.objects.filter(
+                email__iexact=author_email, is_active=True
+            ).first()
+            if author is None or not can_manage(document, author):
+                return forbidden
+        if user is None and not author_email and arrived and not (
             has_drive_grant(document, left) or has_drive_grant(document, arrived["source_id"])
         ):
             # Nobody acts in the drive of an organization: only a document that
@@ -558,6 +568,7 @@ def apply_gesture(request, document_id):
             data.get("title"),
             data.get("left"),
             data.get("arrived"),
+            data.get("author_email"),
         )
         if refused:
             return refused

@@ -230,6 +230,7 @@ class ApplyGestureSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=255, required=False)
     left = serializers.CharField(max_length=255, required=False)
     arrived = ArrivedDriveSerializer(required=False)
+    author_email = serializers.CharField(max_length=255, required=False)
 
     def validate(self, attrs):
         needed = [] if attrs["field"] == "move" else ["sub"]
