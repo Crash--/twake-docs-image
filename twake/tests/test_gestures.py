@@ -241,3 +241,52 @@ def test_a_move_by_an_owner_is_applied(admin_client, doc):
     response = apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
     assert response.status_code == 200
     assert drive_ids(doc) == ["drive-x"]
+
+
+def move_without_person(client, doc, **payload):
+    return client.post(
+        f"/twake/documents/{doc.pk}/gestures/apply/",
+        {"field": "move", **payload},
+        format="json",
+    )
+
+
+def test_a_move_without_a_person_poses_no_grant_on_a_document_that_was_not_in_a_drive(
+    admin_client, doc
+):
+    """In a drive of an organization nobody acts, so nothing proves that the
+    document was in the drive it says it left."""
+    for left in ({}, {"left": "drive-y"}):
+        response = move_without_person(
+            admin_client, doc, as_of=T1, arrived=DRIVE, **left
+        )
+        assert (response.status_code, response.json()) == (
+            403,
+            {"applied": False, "reason": "forbidden"},
+        )
+    assert drive_ids(doc) == []
+    assert date_of(doc, "moved_at") is None
+
+
+def test_a_move_without_a_person_swaps_the_grant_of_the_drive_it_left(
+    admin_client, doc
+):
+    other = {**DRIVE, "source_id": "drive-y"}
+    apply(admin_client, doc, field="move", as_of=T1, arrived=other)
+    response = move_without_person(
+        admin_client, doc, as_of=T2, left="drive-y", arrived=DRIVE
+    )
+    assert response.status_code == 200
+    assert drive_ids(doc) == ["drive-x"]
+    replay = move_without_person(
+        admin_client, doc, as_of=T2, left="drive-y", arrived=DRIVE
+    )
+    assert replay.status_code == 200
+    assert drive_ids(doc) == ["drive-x"]
+
+
+def test_an_exit_without_a_person_only_removes(admin_client, doc):
+    apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
+    response = move_without_person(admin_client, doc, as_of=T2, left="drive-x")
+    assert response.status_code == 200
+    assert drive_ids(doc) == []

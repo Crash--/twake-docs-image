@@ -418,6 +418,12 @@ def not_applied(status_code, reason=None):
     return Response(body, status=status_code)
 
 
+def has_drive_grant(document, source_id):
+    return bool(source_id) and document.twake_grants.filter(
+        source_kind=SourceKind.SHARED_DRIVE, source_id=source_id
+    ).exists()
+
+
 def do_gesture(field, document, user, title=None, left=None, arrived=None):
     """Do a gesture as the API of Docs does it for this user. Returns the
     response that refuses it, None when done or when there is nothing to do.
@@ -445,6 +451,13 @@ def do_gesture(field, document, user, title=None, left=None, arrived=None):
         document.save(update_fields=["title", "updated_at"])
     elif field == "move":
         if user is not None and not can_manage(document, user):
+            return forbidden
+        if user is None and arrived and not (
+            has_drive_grant(document, left) or has_drive_grant(document, arrived["source_id"])
+        ):
+            # Nobody acts in the drive of an organization: only a document that
+            # is in the drive it leaves, or already in the one it enters (a
+            # replay), may enter another
             return forbidden
         if left:
             for grant in document.twake_grants.filter(
