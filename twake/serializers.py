@@ -231,9 +231,14 @@ class ApplyGestureSerializer(serializers.Serializer):
     left = serializers.CharField(max_length=255, required=False)
     arrived = ArrivedDriveSerializer(required=False)
     author_email = serializers.CharField(max_length=255, required=False)
+    author_instance = serializers.CharField(max_length=255, required=False)
 
     def validate(self, attrs):
-        named = attrs["field"] == "move" or "author_email" in attrs
+        named = (
+            attrs["field"] == "move"
+            or "author_email" in attrs
+            or "author_instance" in attrs
+        )
         needed = [] if named else ["sub"]
         if attrs["field"] == "title":
             needed.append("title")
@@ -249,9 +254,11 @@ class CopyDocumentSerializer(serializers.Serializer):
     key = serializers.CharField(max_length=255)
     sub = serializers.CharField(max_length=255, required=False)
     author_email = serializers.CharField(max_length=255, required=False)
+    author_instance = serializers.CharField(max_length=255, required=False)
     title = serializers.CharField(max_length=255, required=False, allow_blank=True)
 
     def validate(self, attrs):
-        if "sub" not in attrs and "author_email" not in attrs:
+        named = "author_email" in attrs or "author_instance" in attrs
+        if "sub" not in attrs and not named:
             raise serializers.ValidationError({"sub": ["This field is required."]})
         return attrs

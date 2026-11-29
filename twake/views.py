@@ -9,7 +9,7 @@ import hashlib
 import json
 import time
 from functools import partial
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -480,16 +480,36 @@ def has_drive_grant(document, source_id):
     ).exists()
 
 
+def find_author(email, instance):
+    """The active account of the person who did a gesture in Drive, found by
+    their instance (an URL or a host) and confirmed by their email, which is not
+    unique in Docs. Returns the account, or the status and the reason of the
+    refusal: 404 no_user when no active account is on that instance, 403
+    forbidden when the author is ambiguous or not who the email says."""
+    host = urlparse(instance if "//" in (instance or "") else f"//{instance or ''}")
+    if not instance or not host.hostname:
+        return None, (status.HTTP_403_FORBIDDEN, "forbidden")
+    accounts = list(
+        models.User.objects.filter(
+            is_active=True, twake_workplace__workplace_fqdn__iexact=host.hostname
+        )[:2]
+    )
+    if not accounts:
+        return None, (status.HTTP_404_NOT_FOUND, "no_user")
+    if len(accounts) > 1 or (email or "").lower() != (accounts[0].email or "").lower():
+        return None, (status.HTTP_403_FORBIDDEN, "forbidden")
+    return accounts[0], None
+
+
 def do_gesture(
-    field, document, user, title=None, left=None, arrived=None, author_email=None
+    field, document, user, title=None, left=None, arrived=None, by_author=False
 ):
     """Do a gesture as the API of Docs does it for this user. Returns the
     response that refuses it, None when done or when there is nothing to do.
     A move has no person when it happens in the drive of an organization. An
-    author named by email that Docs does not know, or that is deactivated, can
-    do nothing."""
+    author that Docs cannot identify can do nothing."""
     forbidden = not_applied(status.HTTP_403_FORBIDDEN, "forbidden")
-    if author_email and user is None:
+    if by_author and user is None:
         return forbidden
     if field == "trash" and document.deleted_at is None:
         if not document.get_abilities(user)["destroy"]:
@@ -544,12 +564,10 @@ def apply_gesture(request, document_id):
     if not models.Document.objects.filter(pk=document_id).exists():
         return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
     user = None
-    if data.get("author_email"):
+    if data.get("author_email") or data.get("author_instance"):
         # The person who did the gesture in Drive acts, not the owner of the
-        # instance it was done on
-        user = models.User.objects.filter(
-            email__iexact=data["author_email"], is_active=True
-        ).first()
+        # instance it was done on. A gesture refuses them all the same way.
+        user, _ = find_author(data.get("author_email"), data.get("author_instance"))
     elif data.get("sub"):
         user = models.User.objects.filter(sub=data["sub"], is_active=True).first()
         if user is None:
@@ -570,7 +588,7 @@ def apply_gesture(request, document_id):
             data.get("title"),
             data.get("left"),
             data.get("arrived"),
-            data.get("author_email"),
+            bool(data.get("author_email") or data.get("author_instance")),
         )
         if refused:
             return refused
@@ -597,15 +615,14 @@ def copy_document(request, document_id):
     source = models.Document.objects.filter(pk=document_id).first()
     if source is None:
         return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
-    if data.get("author_email"):
-        people = models.User.objects.filter(
-            email__iexact=data["author_email"], is_active=True
-        )
+    if data.get("author_email") or data.get("author_instance"):
+        user, refusal = find_author(data.get("author_email"), data.get("author_instance"))
+        if refusal:
+            return not_applied(*refusal)
     else:
-        people = models.User.objects.filter(sub=data["sub"], is_active=True)
-    user = people.first()
-    if user is None:
-        return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
+        user = models.User.objects.filter(sub=data["sub"], is_active=True).first()
+        if user is None:
+            return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
     if not source.get_abilities(user)["duplicate"]:
         return not_applied(status.HTTP_403_FORBIDDEN, "forbidden")
     options = DocumentDuplicationSerializer(data={}, partial=True)

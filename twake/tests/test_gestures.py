@@ -7,7 +7,9 @@ import pytest
 
 from core import factories, models
 
-from twake.models import DocumentGestures
+from twake.models import DocumentGestures, WorkplaceUser
+
+from .conftest import named
 
 pytestmark = pytest.mark.django_db
 
@@ -23,8 +25,13 @@ def doc(alice, bob):
     )
 
 
+@pytest.fixture(autouse=True)
+def _workplaces(workplaces):
+    """Authors are named by their instance."""
+
+
 def apply(client, doc, **payload):
-    payload = {"sub": "alice", **payload}
+    payload = named({"sub": "alice", **payload})
     return client.post(
         f"/twake/documents/{doc.pk}/gestures/apply/", payload, format="json"
     )
@@ -246,7 +253,7 @@ def test_a_move_by_an_owner_is_applied(admin_client, doc):
 def move_without_person(client, doc, **payload):
     return client.post(
         f"/twake/documents/{doc.pk}/gestures/apply/",
-        {"field": "move", **payload},
+        named({"field": "move", **payload}),
         format="json",
     )
 
@@ -367,6 +374,7 @@ def test_a_move_by_a_manager_named_by_email_is_applied(admin_client, in_drive_x)
 @pytest.fixture
 def erin(doc):
     user = factories.UserFactory(sub="erin", email="erin@example.com")
+    WorkplaceUser.objects.create(user=user, workplace_fqdn="erin.example.net")
     models.DocumentAccess.objects.create(document=doc, user=user, role="editor")
     return user
 
@@ -435,6 +443,91 @@ def test_an_author_unknown_or_deactivated_does_nothing_in_a_gesture(
         )
         assert (response.status_code, response.json()["reason"]) == (403, "forbidden")
     assert reload(doc).title == "Plan"
+
+
+def title_by(client, doc, **author):
+    return apply(client, doc, field="title", as_of=T1, title="Hijacked", **author)
+
+
+def assert_refused(response, doc):
+    assert (response.status_code, response.json()["reason"]) == (403, "forbidden")
+    assert reload(doc).title == "Plan"
+
+
+def test_an_account_with_the_email_of_alice_in_another_case_cannot_act_as_her(
+    admin_client, doc
+):
+    """The email is not unique in Docs: it only confirms the account found by
+    the instance."""
+    mallory = factories.UserFactory(sub="mallory", email="ALICE@Example.COM")
+    WorkplaceUser.objects.create(user=mallory, workplace_fqdn="mallory.example.net")
+    response = title_by(
+        admin_client,
+        doc,
+        author_email="alice@example.com",
+        author_instance="https://mallory.example.net",
+    )
+    assert_refused(response, doc)
+    response = move_without_person(
+        admin_client,
+        doc,
+        as_of=T1,
+        arrived=DRIVE,
+        author_email="alice@example.com",
+        author_instance="mallory.example.net",
+    )
+    assert response.status_code == 403
+    assert drive_ids(doc) == []
+
+
+def test_an_account_without_an_instance_cannot_act_by_its_email(admin_client, doc):
+    factories.UserFactory(sub="mallory", email="ALICE@Example.COM")
+    response = title_by(
+        admin_client, doc, author_email="alice@example.com", author_instance="x.example.net"
+    )
+    assert_refused(response, doc)
+
+
+def test_an_email_alone_does_not_identify_the_author(admin_client, doc):
+    response = admin_client.post(
+        f"/twake/documents/{doc.pk}/gestures/apply/",
+        {"field": "title", "as_of": T1, "title": "Hijacked", "author_email": "alice@example.com"},
+        format="json",
+    )
+    assert_refused(response, doc)
+
+
+def test_several_accounts_on_an_instance_refuse_the_author(admin_client, doc, erin):
+    twin = factories.UserFactory(sub="twin", email="erin@example.com")
+    WorkplaceUser.objects.create(user=twin, workplace_fqdn="erin.example.net")
+    assert_refused(title_by(admin_client, doc, author_email="erin@example.com"), doc)
+
+
+def test_an_author_whose_email_differs_from_the_account_of_the_instance_is_refused(
+    admin_client, doc
+):
+    response = title_by(
+        admin_client,
+        doc,
+        author_email="alice@example.com",
+        author_instance="https://bob.example.net",
+    )
+    assert_refused(response, doc)
+
+
+def test_the_instance_is_compared_by_its_host(admin_client, doc, erin):
+    for instance in ("https://ERIN.example.net/", "erin.example.net", "erin.example.net:8443"):
+        response = apply(
+            admin_client,
+            doc,
+            field="title",
+            as_of=T1,
+            title=f"By {instance}",
+            author_email="erin@example.com",
+            author_instance=instance,
+        )
+        assert response.status_code == 200
+    assert reload(doc).title.startswith("By ")
 
 
 def test_a_deactivated_person_makes_no_gesture(admin_client, in_drive_x, alice):

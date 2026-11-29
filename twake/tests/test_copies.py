@@ -7,7 +7,9 @@ import pytest
 
 from core import factories, models
 
-from twake.models import DocumentGestures
+from twake.models import DocumentGestures, WorkplaceUser
+
+from .conftest import named
 
 pytestmark = pytest.mark.django_db
 
@@ -29,8 +31,13 @@ def doc(alice, bob):
     )
 
 
+@pytest.fixture(autouse=True)
+def _workplaces(workplaces):
+    """Authors are named by their instance."""
+
+
 def copy(client, doc, **payload):
-    payload = {"key": KEY, "sub": "alice", **payload}
+    payload = named({"key": KEY, "sub": "alice", **payload})
     return client.post(f"/twake/documents/{doc.pk}/copies/", payload, format="json")
 
 
@@ -87,12 +94,65 @@ def test_the_copy_belongs_to_the_author_when_one_is_named(admin_client, doc, bob
     assert made.get_role(bob) == "owner"
 
 
-def test_an_author_unknown_or_deactivated_copies_nothing(admin_client, doc, bob):
+def post_copy(client, doc, **author):
+    return client.post(
+        f"/twake/documents/{doc.pk}/copies/",
+        {"key": KEY, "sub": "alice", **author},
+        format="json",
+    )
+
+
+def test_an_instance_without_an_active_account_is_a_no_user(admin_client, doc):
+    """The side service may then copy in the name of the owner of the source."""
+    response = post_copy(
+        admin_client,
+        doc,
+        author_email="bob@example.com",
+        author_instance="nowhere.example.net",
+    )
+    assert (response.status_code, response.json()["reason"]) == (404, "no_user")
+    assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
+
+
+@pytest.mark.parametrize(
+    "author",
+    [
+        {"author_email": "bob@example.com"},
+        {"author_email": "alice@example.com", "author_instance": "bob.example.net"},
+    ],
+    ids=["email alone", "email of another account"],
+)
+def test_an_author_who_is_not_who_the_email_says_is_forbidden(
+    admin_client, doc, author
+):
+    """A net refusal: no fallback to the owner of the source."""
+    response = post_copy(admin_client, doc, **author)
+    assert (response.status_code, response.json()["reason"]) == (403, "forbidden")
+    assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
+
+
+def test_several_accounts_on_an_instance_are_forbidden(admin_client, doc):
+    twin = factories.UserFactory(sub="twin", email="bob@example.com")
+    WorkplaceUser.objects.create(user=twin, workplace_fqdn="bob.example.net")
+    response = copy(admin_client, doc, author_email="bob@example.com")
+    assert (response.status_code, response.json()["reason"]) == (403, "forbidden")
+
+
+def test_an_account_with_the_email_of_bob_cannot_copy_as_him(admin_client, doc):
+    mallory = factories.UserFactory(sub="mallory", email="BOB@example.com")
+    WorkplaceUser.objects.create(user=mallory, workplace_fqdn="mallory.example.net")
+    response = post_copy(
+        admin_client, doc, author_email="bob@example.com", author_instance="mallory.example.net"
+    )
+    assert response.status_code == 403
+    assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
+
+
+def test_a_deactivated_author_copies_nothing(admin_client, doc, bob):
     bob.is_active = False
     bob.save()
-    for email in ("bob@example.com", "nobody@example.com"):
-        response = copy(admin_client, doc, author_email=email)
-        assert (response.status_code, response.json()["reason"]) == (404, "no_user")
+    response = copy(admin_client, doc, author_email="bob@example.com")
+    assert (response.status_code, response.json()["reason"]) == (404, "no_user")
     assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
 
 

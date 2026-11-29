@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 
 from core import factories
 
-from twake.models import Outbox
+from twake.models import Outbox, WorkplaceUser
 
 S2S_TOKEN = "s2s-test-token"
 
@@ -52,6 +52,31 @@ def alice():
 def bob():
     """A colleague."""
     return factories.UserFactory(sub="bob", email="bob@example.com", language="en-us")
+
+
+INSTANCES = {
+    "alice@example.com": "alice.example.net",
+    "bob@example.com": "bob.example.net",
+    "erin@example.com": "erin.example.net",
+}
+
+
+def named(payload):
+    """The payload of a gesture or a copy with the instance of its author, as
+    the stack gives it, when the author is one of the people of the tests."""
+    email = (payload.get("author_email") or "").lower()
+    if email in INSTANCES and "author_instance" not in payload:
+        return {**payload, "author_instance": f"https://{INSTANCES[email]}"}
+    return payload
+
+
+@pytest.fixture
+def workplaces(alice, bob):
+    """The instances of alice and bob."""
+    for user in (alice, bob):
+        WorkplaceUser.objects.create(
+            user=user, workplace_fqdn=INSTANCES[user.email.lower()]
+        )
 
 
 @pytest.fixture
