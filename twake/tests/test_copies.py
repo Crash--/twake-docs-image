@@ -118,15 +118,24 @@ def test_an_instance_without_an_active_account_is_a_no_user(admin_client, doc):
     "author",
     [
         {"author_email": "bob@example.com"},
-        {"author_email": "alice@example.com", "author_instance": "bob.example.net"},
+        {"author_instance": "bob.example.net"},
     ],
-    ids=["email alone", "email of another account"],
+    ids=["email alone", "instance alone"],
 )
-def test_an_author_who_is_not_who_the_email_says_is_forbidden(
-    admin_client, doc, author
-):
-    """A net refusal: no fallback to the owner of the source."""
+def test_an_email_and_an_instance_go_together(admin_client, doc, author):
     response = post_copy(admin_client, doc, **author)
+    assert response.status_code == 400
+    assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
+
+
+def test_an_author_who_is_not_who_the_email_says_is_forbidden(admin_client, doc):
+    """A net refusal: no fallback to the owner of the source."""
+    response = post_copy(
+        admin_client,
+        doc,
+        author_email="alice@example.com",
+        author_instance="bob.example.net",
+    )
     assert (response.status_code, response.json()["reason"]) == (403, "forbidden")
     assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
 

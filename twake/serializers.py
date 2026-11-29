@@ -219,6 +219,18 @@ class ArrivedDriveSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=255, required=False, allow_blank=True)
 
 
+def check_author_pair(attrs):
+    """The author of a gesture is named by the email and the instance together."""
+    for given, missing in (
+        ("author_email", "author_instance"),
+        ("author_instance", "author_email"),
+    ):
+        if given in attrs and missing not in attrs:
+            raise serializers.ValidationError(
+                {missing: [f"This field is required with {given}."]}
+            )
+
+
 class ApplyGestureSerializer(serializers.Serializer):
     """`POST /twake/documents/{id}/gestures/apply/`: a gesture done in Drive, by
     the person with this `sub`. A move names the drive it left and the one it
@@ -234,6 +246,7 @@ class ApplyGestureSerializer(serializers.Serializer):
     author_instance = serializers.CharField(max_length=255, required=False)
 
     def validate(self, attrs):
+        check_author_pair(attrs)
         named = (
             attrs["field"] == "move"
             or "author_email" in attrs
@@ -258,6 +271,7 @@ class CopyDocumentSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=255, required=False, allow_blank=True)
 
     def validate(self, attrs):
+        check_author_pair(attrs)
         named = "author_email" in attrs or "author_instance" in attrs
         if "sub" not in attrs and not named:
             raise serializers.ValidationError({"sub": ["This field is required."]})

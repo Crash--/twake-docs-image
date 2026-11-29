@@ -341,7 +341,12 @@ def test_a_move_by_a_reader_is_refused_when_the_owner_of_the_instance_is_given(
 
 def test_an_author_unknown_to_docs_cannot_move(admin_client, in_drive_x):
     response = move_without_person(
-        admin_client, in_drive_x, as_of=T2, arrived=Y, author_email="nobody@example.com"
+        admin_client,
+        in_drive_x,
+        as_of=T2,
+        arrived=Y,
+        author_email="nobody@example.com",
+        author_instance="nowhere.example.net",
     )
     assert response.status_code == 403
     assert drive_ids(in_drive_x) == ["drive-x"]
@@ -437,9 +442,18 @@ def test_an_author_unknown_or_deactivated_does_nothing_in_a_gesture(
 ):
     erin.is_active = False
     erin.save()
-    for email in ("erin@example.com", "nobody@example.com"):
+    for email, instance in (
+        ("erin@example.com", "erin.example.net"),
+        ("nobody@example.com", "nowhere.example.net"),
+    ):
         response = apply(
-            admin_client, doc, field="title", as_of=T1, title="X", author_email=email
+            admin_client,
+            doc,
+            field="title",
+            as_of=T1,
+            title="X",
+            author_email=email,
+            author_instance=instance,
         )
         assert (response.status_code, response.json()["reason"]) == (403, "forbidden")
     assert reload(doc).title == "Plan"
@@ -488,13 +502,24 @@ def test_an_account_without_an_instance_cannot_act_by_its_email(admin_client, do
     assert_refused(response, doc)
 
 
-def test_an_email_alone_does_not_identify_the_author(admin_client, doc):
+@pytest.mark.parametrize(
+    "author",
+    [
+        {"author_email": "alice@example.com"},
+        {"author_instance": "https://alice.example.net"},
+    ],
+    ids=["email alone", "instance alone"],
+)
+@pytest.mark.parametrize("field", ["title", "move"])
+def test_an_email_and_an_instance_go_together(admin_client, doc, author, field):
     response = admin_client.post(
         f"/twake/documents/{doc.pk}/gestures/apply/",
-        {"field": "title", "as_of": T1, "title": "Hijacked", "author_email": "alice@example.com"},
+        {"field": field, "as_of": T1, "title": "Hijacked", "arrived": DRIVE, **author},
         format="json",
     )
-    assert_refused(response, doc)
+    assert response.status_code == 400
+    assert reload(doc).title == "Plan"
+    assert drive_ids(doc) == []
 
 
 def test_several_accounts_on_an_instance_refuse_the_author(admin_client, doc, erin):
