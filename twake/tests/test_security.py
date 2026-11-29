@@ -232,3 +232,57 @@ def test_sharing_by_hand_makes_a_grant_invitation_direct(admin_client, doc, alic
     )
     put_members(admin_client, group, T1, [])
     assert models.Invitation.objects.get(document=doc).role == "commenter"
+
+
+# C4: the modal changes the role and the name of a group, never a drive
+
+
+def test_a_patch_cannot_turn_a_group_into_a_drive(doc, alice, group):
+    response = client_of(alice).patch(
+        f"{API}documents/{doc.pk}/grants/{group.pk}/",
+        {
+            "source_kind": "shared_drive",
+            "source_id": "someone-else-drive",
+            "owner_instance": "victim.example.net",
+            "organization_id": "org-b",
+            "external_id": "direction",
+            "role": "reader",
+            "name": "Ressources humaines",
+        },
+        format="json",
+    )
+    assert response.status_code == 200, response.json()
+    group.refresh_from_db()
+    assert (group.source_kind, group.source_id, group.owner_instance) == (
+        "group",
+        ACME_RH,
+        None,
+    )
+    assert (group.organization_id, group.external_id) == ("acme", "rh")
+    assert (group.role, group.name) == ("reader", "Ressources humaines")
+
+
+def test_a_patch_cannot_make_a_group_owner(doc, alice, group):
+    response = client_of(alice).patch(
+        f"{API}documents/{doc.pk}/grants/{group.pk}/", {"role": "owner"}, format="json"
+    )
+    assert response.status_code == 400
+
+
+@pytest.fixture
+def drive(doc):
+    return Grant.objects.create(
+        document=doc,
+        source_kind="shared_drive",
+        source_id="drive-x",
+        owner_instance="acme.example.net",
+        role="editor",
+    )
+
+
+def test_the_grant_of_a_drive_is_not_changed_from_the_modal(doc, alice, drive):
+    url = f"{API}documents/{doc.pk}/grants/{drive.pk}/"
+    assert client_of(alice).patch(url, {"role": "reader"}, format="json").status_code == 403
+    assert client_of(alice).delete(url).status_code == 403
+    drive.refresh_from_db()
+    assert drive.role == "editor"

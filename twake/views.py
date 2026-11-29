@@ -288,13 +288,19 @@ def grant(request, document_id, grant_id):
     if not can_manage(document, request.user):
         raise exceptions.PermissionDenied()
     instance = get_object_or_404(Grant, pk=grant_id, document=document)
+    # The grant of a drive follows the pointer: only the members of the drive
+    # change it, in Drive (story S8)
+    if instance.source_kind != SourceKind.GROUP:
+        raise exceptions.PermissionDenied("The grant of a drive is changed in Drive.")
     if request.method == "DELETE":
         delete_grant(instance)
         return Response(status=status.HTTP_204_NO_CONTENT)
-    serializer = serializers.GrantSerializer(instance, data=request.data, partial=True)
+    serializer = serializers.GrantChangeSerializer(
+        instance, data=request.data, partial=True
+    )
     serializer.is_valid(raise_exception=True)
     save_changed_grant(serializer)
-    return Response(serializer.data)
+    return Response(serializers.GrantSerializer(serializer.instance).data)
 
 
 # Admin routes, server-to-server token
