@@ -80,6 +80,41 @@ class GrantSerializer(serializers.ModelSerializer):
         return value
 
 
+class GroupGrantSerializer(serializers.Serializer):
+    """`POST …/grants/` from the modal: a group, named by its organization and
+    its LDAP id. Docs computes the rest."""
+
+    source_kind = serializers.ChoiceField(choices=[SourceKind.GROUP])
+    organization_id = serializers.CharField(max_length=255)
+    external_id = serializers.CharField(max_length=255)
+    name = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    role = serializers.ChoiceField(
+        choices=[r for r in RoleChoices.values if r != RoleChoices.OWNER]
+    )
+
+
+class GrantChangeSerializer(serializers.ModelSerializer):
+    """`PATCH …/grants/{id}/` from the modal: the role and the name only."""
+
+    class Meta:
+        model = Grant
+        fields = ["role", "name"]
+
+    def validate_role(self, value):
+        if value == RoleChoices.OWNER:
+            raise serializers.ValidationError("A group cannot own a document.")
+        return value
+
+
+class GrantDisplaySerializer(serializers.ModelSerializer):
+    """A grant as a person who reads the document by its link sees it: no id
+    of the directory."""
+
+    class Meta:
+        model = Grant
+        fields = ["id", "source_kind", "name", "role", "member_count"]
+
+
 class ShareByEmailSerializer(serializers.Serializer):
     """`POST /api/v1.0/twake/documents/{id}/accesses/`: a recipient by email."""
 

@@ -5,7 +5,7 @@ import pytest
 from core import factories
 
 from twake import events
-from twake.models import Grant
+from twake.models import Grant, WorkplaceUser
 
 from .conftest import outbox
 
@@ -24,9 +24,10 @@ def doc(alice):
 
 
 def test_the_modal_keeps_the_organization_and_the_ldap_id_of_a_group(
-    doc, session_client
+    doc, alice, session_client
 ):
     """Section 6.4: the fields of the group in the contract of `/contacts/suggest`."""
+    WorkplaceUser.objects.create(user=alice, organization_id="acme")
     response = session_client.post(
         f"{API}documents/{doc.pk}/grants/",
         {

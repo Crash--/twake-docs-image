@@ -5,6 +5,7 @@ the admin routes of the side service, with the server-to-server token.
 """
 
 import base64
+import hashlib
 import json
 import time
 from functools import partial
@@ -229,25 +230,51 @@ def grants(request, document_id):
         if role is None and document.link_reach == "restricted":
             raise exceptions.PermissionDenied()
         queryset = Grant.objects.filter(document=document).order_by("created_at")
-        return Response(serializers.GrantSerializer(queryset, many=True).data)
+        # A reader by link sees the lines, not the ids of the directory
+        shown = serializers.GrantSerializer if role else serializers.GrantDisplaySerializer
+        return Response(shown(queryset, many=True).data)
     if role not in PRIVILEGED_ROLES:
         raise exceptions.PermissionDenied()
-    serializer = serializers.GrantSerializer(data=request.data)
+    serializer = serializers.GroupGrantSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+    organization = (
+        WorkplaceUser.objects.filter(user=request.user)
+        .values_list("organization_id", flat=True)
+        .first()
+    )
+    if not organization or data["organization_id"] != organization:
+        raise exceptions.PermissionDenied(
+            "A group of another organization cannot be shared with."
+        )
+    source_id = group_doc_id(data["organization_id"], data["external_id"])
     existing = Grant.objects.filter(
-        document=document,
-        source_kind=serializer.validated_data["source_kind"],
-        source_id=serializer.validated_data["source_id"],
+        document=document, source_kind=SourceKind.GROUP, source_id=source_id
     ).first()
     if existing:
-        serializer = serializers.GrantSerializer(
-            existing, data=request.data, partial=True
-        )
-        serializer.is_valid(raise_exception=True)
-        save_changed_grant(serializer)
-        return Response(serializer.data)
-    serializer.save(document=document, created_by=request.user)
-    return Response(serializer.data, status=status.HTTP_201_CREATED)
+        change = serializers.GrantChangeSerializer(existing, data=data, partial=True)
+        change.is_valid(raise_exception=True)
+        save_changed_grant(change)
+        return Response(serializers.GrantSerializer(change.instance).data)
+    created = Grant.objects.create(
+        document=document,
+        source_kind=SourceKind.GROUP,
+        source_id=source_id,
+        organization_id=data["organization_id"],
+        external_id=data["external_id"],
+        name=data.get("name", ""),
+        role=data["role"],
+        created_by=request.user,
+    )
+    return Response(
+        serializers.GrantSerializer(created).data, status=status.HTTP_201_CREATED
+    )
+
+
+def group_doc_id(organization_id, external_id):
+    """The source of a group, as the side service computes it (`groupDocId`)."""
+    key = f"{organization_id.strip()}\0{external_id.strip()}".encode()
+    return "b2b-group-" + hashlib.sha256(key).hexdigest()[:32]
 
 
 @api_view(["PATCH", "DELETE"])

@@ -11,7 +11,7 @@ from rest_framework.test import APIClient
 from core import factories, models
 
 from twake import events
-from twake.models import Grant, ManagedAccess
+from twake.models import Grant, ManagedAccess, WorkplaceUser
 from twake.oidc import WORKPLACE_FQDN_SESSION_KEY
 
 from .conftest import outbox
@@ -118,30 +118,22 @@ def test_grants_from_the_modal(alice, bob, session_client):
         users=[(alice, "owner"), (bob, "reader")], link_reach="restricted"
     )
     url = f"{API}documents/{doc.pk}/grants/"
+    WorkplaceUser.objects.create(user=alice, organization_id="acme")
+    marketing = {"organization_id": "acme", "external_id": "marketing"}
 
     response = session_client.post(
         url,
-        {
-            "source_kind": "group",
-            "source_id": "g-marketing",
-            "name": "Marketing",
-            "role": "reader",
-        },
+        {"source_kind": "group", "name": "Marketing", "role": "reader", **marketing},
         format="json",
     )
     assert response.status_code == 201, response.json()
     grant_id = response.json()["id"]
-    assert outbox(events.GRANT_CREATED)[-1].data["source_id"] == "g-marketing"
+    assert outbox(events.GRANT_CREATED)[-1].data["external_id"] == "marketing"
 
     # the same group again: the role changes, no second line (story P13 for groups)
     response = session_client.post(
         url,
-        {
-            "source_kind": "group",
-            "source_id": "g-marketing",
-            "name": "Marketing",
-            "role": "editor",
-        },
+        {"source_kind": "group", "name": "Marketing", "role": "editor", **marketing},
         format="json",
     )
     assert response.status_code == 200
@@ -171,7 +163,7 @@ def test_grants_from_the_modal(alice, bob, session_client):
     assert (
         session_client.post(
             url,
-            {"source_kind": "group", "source_id": "g3", "name": "X", "role": "owner"},
+            {"source_kind": "group", "name": "X", "role": "owner", **marketing},
             format="json",
         ).status_code
         == 400
