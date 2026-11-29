@@ -16,6 +16,9 @@ from .models import Outbox
 logger = logging.getLogger(__name__)
 
 BATCH = 100
+# Seconds a publication waits for the confirmation of the broker: a broker that
+# never answers (memory alarm) fails the batch instead of holding the relay
+CONFIRM_TIMEOUT = 30
 KEPT_SENT = datetime.timedelta(days=7)
 PURGE_EVERY_SECONDS = 3600
 
@@ -90,6 +93,7 @@ class Relay:
                     serializer="json",
                     declare=[self.exchange],
                     retry=False,
+                    confirm_timeout=CONFIRM_TIMEOUT,
                 )
                 row.sent_at = timezone.now()
                 row.save(update_fields=["sent_at"])

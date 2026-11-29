@@ -6,7 +6,7 @@ import pytest
 
 from twake import events
 from twake.models import Outbox
-from twake.relay import Relay, cloud_event
+from twake.relay import CONFIRM_TIMEOUT, Relay, cloud_event
 
 pytestmark = pytest.mark.django_db
 
@@ -43,6 +43,22 @@ def test_publish_pending_in_order_and_mark_sent():
     assert not Outbox.objects.filter(sent_at__isnull=True).exists()
     assert relay.publish_pending() == 0
     assert producer.publish.call_count == 2
+
+
+def test_a_silent_broker_does_not_hold_the_relay_forever():
+    """Each publication waits for its confirmation a bounded time; past it the
+    batch fails and stays pending."""
+    Outbox.objects.create(type="t.first", data={"n": 1})
+    producer = mock.Mock()
+    producer.publish.side_effect = TimeoutError("no confirmation")
+    relay = Relay(url="memory://", exchange="activity")
+    relay.producer = lambda: producer
+
+    with pytest.raises(TimeoutError):
+        relay.publish_pending()
+    assert producer.publish.call_args.kwargs["confirm_timeout"] == CONFIRM_TIMEOUT
+    assert 0 < CONFIRM_TIMEOUT <= 60
+    assert Outbox.objects.filter(sent_at__isnull=True).count() == 1
 
 
 def test_a_failure_leaves_the_rows_pending():
