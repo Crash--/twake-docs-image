@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-from core import factories
+from core import factories, models
 
 from twake.models import DocumentGestures
 
@@ -362,6 +362,79 @@ def test_a_move_by_a_manager_named_by_email_is_applied(admin_client, in_drive_x)
     )
     assert both.status_code == 200
     assert drive_ids(in_drive_x) == ["drive-x"]
+
+
+@pytest.fixture
+def erin(doc):
+    user = factories.UserFactory(sub="erin", email="erin@example.com")
+    models.DocumentAccess.objects.create(document=doc, user=user, role="editor")
+    return user
+
+
+def test_the_author_acts_instead_of_the_owner_of_the_instance(
+    admin_client, doc, erin
+):
+    """In the drive of alice, bob (a reader) renames: the rights are his, not the
+    ones of alice who owns the instance."""
+    response = apply(
+        admin_client, doc, field="title", as_of=T1, title="Bob", author_email="BOB@example.com"
+    )
+    assert (response.status_code, response.json()) == (
+        403,
+        {"applied": False, "reason": "forbidden"},
+    )
+    assert reload(doc).title == "Plan"
+    assert date_of(doc, "title_at") is None
+    response = apply(
+        admin_client, doc, field="title", as_of=T1, title="Erin", author_email="erin@example.com"
+    )
+    assert response.status_code == 200
+    assert reload(doc).title == "Erin"
+
+
+def test_an_editor_who_is_the_author_cannot_trash_or_restore(admin_client, doc, erin):
+    response = apply(
+        admin_client, doc, field="trash", as_of=T1, author_email="erin@example.com"
+    )
+    assert response.status_code == 403
+    assert reload(doc).deleted_at is None
+    apply(admin_client, doc, field="trash", as_of=T1)
+    response = apply(
+        admin_client, doc, field="restore", as_of=T2, author_email="erin@example.com"
+    )
+    assert response.status_code == 403
+    assert reload(doc).deleted_at is not None
+
+
+def test_a_move_by_a_manager_passes_in_the_drive_of_an_owner_without_rights(
+    admin_client, doc
+):
+    """Bob owns the instance and cannot manage the document; alice, who can,
+    did the move."""
+    response = apply(
+        admin_client,
+        doc,
+        sub="bob",
+        field="move",
+        as_of=T1,
+        arrived=DRIVE,
+        author_email="alice@example.com",
+    )
+    assert response.status_code == 200
+    assert drive_ids(doc) == ["drive-x"]
+
+
+def test_an_author_unknown_or_deactivated_does_nothing_in_a_gesture(
+    admin_client, doc, erin
+):
+    erin.is_active = False
+    erin.save()
+    for email in ("erin@example.com", "nobody@example.com"):
+        response = apply(
+            admin_client, doc, field="title", as_of=T1, title="X", author_email=email
+        )
+        assert (response.status_code, response.json()["reason"]) == (403, "forbidden")
+    assert reload(doc).title == "Plan"
 
 
 def test_a_deactivated_person_makes_no_gesture(admin_client, in_drive_x, alice):

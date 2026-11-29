@@ -485,8 +485,12 @@ def do_gesture(
 ):
     """Do a gesture as the API of Docs does it for this user. Returns the
     response that refuses it, None when done or when there is nothing to do.
-    A move has no person when it happens in the drive of an organization."""
+    A move has no person when it happens in the drive of an organization. An
+    author named by email that Docs does not know, or that is deactivated, can
+    do nothing."""
     forbidden = not_applied(status.HTTP_403_FORBIDDEN, "forbidden")
+    if author_email and user is None:
+        return forbidden
     if field == "trash" and document.deleted_at is None:
         if not document.get_abilities(user)["destroy"]:
             return forbidden
@@ -510,15 +514,7 @@ def do_gesture(
     elif field == "move":
         if user is not None and not can_manage(document, user):
             return forbidden
-        if author_email:
-            # The person who did the move in Drive, who may be neither the
-            # owner of the instance nor known to Docs
-            author = models.User.objects.filter(
-                email__iexact=author_email, is_active=True
-            ).first()
-            if author is None or not can_manage(document, author):
-                return forbidden
-        if user is None and not author_email and arrived and not (
+        if user is None and arrived and not (
             has_drive_grant(document, left) or has_drive_grant(document, arrived["source_id"])
         ):
             # Nobody acts in the drive of an organization: only a document that
@@ -548,7 +544,13 @@ def apply_gesture(request, document_id):
     if not models.Document.objects.filter(pk=document_id).exists():
         return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
     user = None
-    if data.get("sub"):
+    if data.get("author_email"):
+        # The person who did the gesture in Drive acts, not the owner of the
+        # instance it was done on
+        user = models.User.objects.filter(
+            email__iexact=data["author_email"], is_active=True
+        ).first()
+    elif data.get("sub"):
         user = models.User.objects.filter(sub=data["sub"], is_active=True).first()
         if user is None:
             return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
@@ -595,7 +597,13 @@ def copy_document(request, document_id):
     source = models.Document.objects.filter(pk=document_id).first()
     if source is None:
         return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
-    user = models.User.objects.filter(sub=data["sub"], is_active=True).first()
+    if data.get("author_email"):
+        people = models.User.objects.filter(
+            email__iexact=data["author_email"], is_active=True
+        )
+    else:
+        people = models.User.objects.filter(sub=data["sub"], is_active=True)
+    user = people.first()
     if user is None:
         return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
     if not source.get_abilities(user)["duplicate"]:

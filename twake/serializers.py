@@ -233,7 +233,8 @@ class ApplyGestureSerializer(serializers.Serializer):
     author_email = serializers.CharField(max_length=255, required=False)
 
     def validate(self, attrs):
-        needed = [] if attrs["field"] == "move" else ["sub"]
+        named = attrs["field"] == "move" or "author_email" in attrs
+        needed = [] if named else ["sub"]
         if attrs["field"] == "title":
             needed.append("title")
         missing = {name: ["This field is required."] for name in needed if name not in attrs}
@@ -246,5 +247,11 @@ class CopyDocumentSerializer(serializers.Serializer):
     """`POST /twake/documents/{id}/copies/`: the copy of a file copied in Drive."""
 
     key = serializers.CharField(max_length=255)
-    sub = serializers.CharField(max_length=255)
+    sub = serializers.CharField(max_length=255, required=False)
+    author_email = serializers.CharField(max_length=255, required=False)
     title = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if "sub" not in attrs and "author_email" not in attrs:
+            raise serializers.ValidationError({"sub": ["This field is required."]})
+        return attrs

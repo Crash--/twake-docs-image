@@ -78,6 +78,24 @@ def test_a_person_who_cannot_read_is_refused(admin_client, doc):
     assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
 
 
+def test_the_copy_belongs_to_the_author_when_one_is_named(admin_client, doc, bob):
+    """Alice owns the instance, bob did the copy in Drive."""
+    response = copy(admin_client, doc, author_email="BOB@example.com")
+    assert response.status_code == 201
+    made = models.Document.objects.get(pk=response.json()["id"])
+    assert made.creator_id == bob.pk
+    assert made.get_role(bob) == "owner"
+
+
+def test_an_author_unknown_or_deactivated_copies_nothing(admin_client, doc, bob):
+    bob.is_active = False
+    bob.save()
+    for email in ("bob@example.com", "nobody@example.com"):
+        response = copy(admin_client, doc, author_email=email)
+        assert (response.status_code, response.json()["reason"]) == (404, "no_user")
+    assert not DocumentGestures.objects.filter(copied_from=KEY).exists()
+
+
 def test_a_deactivated_person_copies_nothing(admin_client, doc, alice):
     alice.is_active = False
     alice.save()
