@@ -30,13 +30,13 @@ from rest_framework.response import Response
 from core import models
 from core.api.serializers import DocumentDuplicationSerializer
 from core.api.viewsets import DocumentViewSet
-from core.authentication import ServerToServerAuthentication
 from core.choices import PRIVILEGED_ROLES, RoleChoices
 from core.tasks.access import reset_service_connections_on_commit
 from core.tasks.documents import sync_service_restorations_in_cascade
 from core.utils.treebeard import create_tree_node_with_retry
 
 from . import events, serializers
+from .authentication import TwakeServerToServerAuthentication
 from .entry_points import drive_members_of, drives_of, find_people
 from .entry_points import entry_points as compute_entry_points
 from .models import (
@@ -331,7 +331,7 @@ def admin_route(methods):
 
     def decorate(view):
         view = permission_classes([])(view)
-        view = authentication_classes([ServerToServerAuthentication])(view)
+        view = authentication_classes([TwakeServerToServerAuthentication])(view)
         return api_view(methods)(view)
 
     return decorate

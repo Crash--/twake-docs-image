@@ -22,36 +22,19 @@ def test_on_behalf_acts_as_the_user(alice, bob, on_behalf):
 
     assert on_behalf(bob).get(f"{DOCUMENTS}{doc.pk}/").status_code == 403
 
-    response = on_behalf(alice).post(
-        f"{DOCUMENTS}{doc.pk}/accesses/",
-        {"user_id": str(bob.pk), "role": "reader"},
-        format="json",
-    )
-    assert response.status_code == 201
+    factories.UserDocumentAccessFactory(document=doc, user=bob, role="reader")
     assert on_behalf(bob).get(f"{DOCUMENTS}{doc.pk}/").json()["user_role"] == "reader"
-    assert (
-        on_behalf(bob)
-        .post(
-            f"{DOCUMENTS}{doc.pk}/accesses/",
-            {"user_id": str(alice.pk), "role": "editor"},
-            format="json",
-        )
-        .status_code
-        == 403
+
+
+def test_on_behalf_reads_one_document_and_nothing_else(alice, on_behalf):
+    """The list, a write, a subroute: refused, the token is not a session."""
+    doc = factories.DocumentFactory(users=[(alice, "owner")], link_reach="restricted")
+    assert on_behalf(alice).get(DOCUMENTS).status_code == 401
+    assert on_behalf(alice).get(f"{DOCUMENTS}{doc.pk}/accesses/").status_code == 401
+    response = on_behalf(alice).patch(
+        f"{DOCUMENTS}{doc.pk}/", {"title": "B"}, format="json"
     )
-
-
-def test_on_behalf_lists_the_entry_points_of_the_user(alice, bob, on_behalf):
-    """GET /documents/ as bob lists the highest documents he may read: a
-    subpage shared alone is listed as a root."""
-    root = factories.DocumentFactory(
-        users=[(alice, "owner")], title="A", link_reach="restricted"
-    )
-    child = factories.DocumentFactory(parent=root, title="A1")
-    factories.UserDocumentAccessFactory(document=child, user=bob, role="reader")
-
-    titles = [d["title"] for d in on_behalf(bob).get(DOCUMENTS).json()["results"]]
-    assert titles == ["A1"]
+    assert response.status_code == 401
 
 
 def test_on_behalf_refuses_a_bad_token_or_an_unknown_sub(alice):
