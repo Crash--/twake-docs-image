@@ -2,6 +2,9 @@
 
 import uuid
 
+from django.db import transaction
+from django.http import HttpResponse, JsonResponse
+
 from core import models
 
 from . import events, views
@@ -55,3 +58,62 @@ class DocumentMovedMiddleware:
                 if Grant.objects.filter(document=document).exists():
                     views.recompute_accesses(document, notify=False)
         return response
+
+
+class LeaveHeldByGrantMiddleware:
+    """
+    Leaving a document a grant gives, or deleting one's own access to it, is
+    refused: the next recompute of the grant would give it back (MBR-11,
+    MBR-12). When the person also has a direct role, only that role goes.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        return self.get_response(request)
+
+    def process_view(self, request, view_func, view_args, view_kwargs):
+        match = request.resolver_match
+        user = getattr(request, "user", None)
+        if match is None or user is None or not user.is_authenticated:
+            return None
+        if request.method == "POST" and match.url_name == "documents-leave":
+            accesses = models.DocumentAccess.objects.filter(
+                document_id=view_kwargs.get("pk"), user=user
+            )
+        elif request.method == "DELETE" and match.url_name == "document_accesses-detail":
+            accesses = models.DocumentAccess.objects.filter(
+                pk=view_kwargs.get("pk"), user=user
+            )
+        else:
+            return None
+        held = []
+        for access in accesses.select_related("document", "twake_managed"):
+            managed = getattr(access, "twake_managed", None)
+            from_grants = views.wanted_accesses(access.document).get(user.email.lower())
+            if managed is not None and from_grants is not None:
+                held.append((access, managed, from_grants))
+        if not held:
+            return None
+        if any(not managed.previous_role for _, managed, _ in held):
+            names = sorted(
+                {
+                    grant.name or grant.source_id
+                    for grant in Grant.objects.filter(
+                        document__in=[access.document for access, _, _ in held],
+                        members__email=user.email.lower(),
+                        members__removed=False,
+                    )
+                }
+            )
+            return JsonResponse(
+                {"code": "held_by_grant", "grants": names}, status=403
+            )
+        with transaction.atomic():
+            for access, managed, from_grants in held:
+                managed.previous_role = ""
+                managed.save(update_fields=["previous_role"])
+                access.role = from_grants
+                access.save(update_fields=["role", "updated_at"])
+        return HttpResponse(status=204)
