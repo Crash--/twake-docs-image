@@ -414,3 +414,25 @@ def test_moving_a_document_gives_back_the_accesses_of_its_grants(
     assert ManagedAccess.objects.filter(access__user=bob_user).exists()
     # No second sharing email: only the one of the first list
     assert len(mail.outbox) == 1
+
+
+def test_a_weaker_role_given_by_hand_keeps_the_role_of_the_drive(
+    admin_client, session_client, plan, drive, bob_user
+):
+    """Editor through the drive, then shared « Lecteur » by hand: the strongest
+    of the two stays, and the hand-given role comes back when the drive goes
+    (SHR-03)."""
+    put(admin_client, drive, T0, [BOB])
+    assert role_of(bob_user, plan) == "editor"
+
+    response = session_client.post(
+        f"/api/v1.0/twake/documents/{PLAN}/accesses/",
+        {"email": BOB["email"], "role": "reader"},
+        format="json",
+    )
+    assert response.status_code == 200, response.content
+    assert response.json()["role"] == "editor"
+    assert role_of(bob_user, plan) == "editor"
+
+    put(admin_client, drive, T1, [])
+    assert role_of(bob_user, plan) == "reader"

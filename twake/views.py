@@ -185,10 +185,18 @@ def share_by_email(request, document_id):
                 request.user
             )["set_role_to"]:
                 raise exceptions.PermissionDenied("This role cannot be set.")
-            # The same person again: one line, the new role (story P13). Given
-            # by hand, the access is direct from now on, whatever the grants
-            # that posed it (stories G4, S7).
-            ManagedAccess.objects.filter(access=access).delete()
+            # The same person again: one line, the new role (story P13). While
+            # a grant still gives her the document, the role given by hand is
+            # her direct one and the strongest of the two wins, as give() does
+            # (SHR-03); without a grant, the access is direct (stories G4, S7).
+            managed = ManagedAccess.objects.filter(access=access).first()
+            from_grants = wanted_accesses(document).get(user.email.lower())
+            if managed is not None and from_grants is not None:
+                managed.previous_role = role
+                managed.save(update_fields=["previous_role"])
+                role = RoleChoices.max(from_grants, role)
+            elif managed is not None:
+                managed.delete()
             if access.role != role:
                 access.role = role
                 access.save(update_fields=["role", "updated_at"])
