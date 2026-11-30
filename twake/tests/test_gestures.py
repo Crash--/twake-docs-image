@@ -253,6 +253,21 @@ def test_an_older_move_between_drives_ends_as_the_date_order(admin_client, doc):
     assert drive_ids(doc) == ["drive-y"]
 
 
+def test_an_older_move_without_a_person_counts_the_drive_a_newer_move_left_as_held(
+    admin_client, doc
+):
+    """No person: pointer 1 left drive-x for drive-y at T1, pointer 2 left
+    drive-x for drive-z at T3, delivered first. drive-x lost its grant to the
+    newer move: the older one is not refused for it (review of b10fa28)."""
+    apply(admin_client, doc, field="move", as_of="2026-11-28T09:00:00Z", arrived=DRIVE)
+    z = {**DRIVE, "source_id": "drive-z"}
+    y = {**DRIVE, "source_id": "drive-y"}
+    assert move_without_person(admin_client, doc, as_of=T3, left="drive-x", arrived=z).status_code == 200
+    response = move_without_person(admin_client, doc, as_of=T1, left="drive-x", arrived=y)
+    assert response.status_code == 200
+    assert sorted(drive_ids(doc)) == ["drive-y", "drive-z"]
+
+
 def test_a_move_by_someone_who_cannot_manage_is_refused(admin_client, doc):
     response = apply(
         admin_client, doc, sub="bob", field="move", as_of=T1, arrived=DRIVE

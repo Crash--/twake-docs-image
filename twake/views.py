@@ -550,8 +550,11 @@ def do_gesture(
     elif field == "move":
         if user is not None and not can_manage(document, user):
             return forbidden
+        # A drive a newer move took the document out of held it: its grant is
+        # gone with that move, not because it never had it
+        left_held = has_drive_grant(document, left) or bool(left and not touches(left))
         if user is None and arrived and not (
-            has_drive_grant(document, left) or has_drive_grant(document, arrived["source_id"])
+            left_held or has_drive_grant(document, arrived["source_id"])
         ):
             # Nobody acts in the drive of an organization: only a document that
             # is in the drive it leaves, or already in the one it enters (a
