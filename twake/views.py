@@ -612,17 +612,24 @@ def copy_document(request, document_id):
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
 
-    def known():
-        copy = DocumentGestures.objects.filter(copied_from=data["key"]).first()
-        if copy is None:
+    def known(user):
+        """The copy of the key, only when it is the copy of this document by
+        this person: a file whose document changed is refused (409)."""
+        gestures = (
+            DocumentGestures.objects.filter(copied_from=data["key"])
+            .select_related("document")
+            .first()
+        )
+        if gestures is None:
             return None
-        return Response({"id": str(copy.document_id), "created": False})
+        copy = gestures.document
+        if (
+            str(copy.duplicated_from_id) != str(document_id)
+            or copy.creator_id != user.pk
+        ):
+            return not_applied(status.HTTP_409_CONFLICT, "key_mismatch")
+        return Response({"id": str(copy.pk), "created": False})
 
-    if (response := known()) is not None:
-        return response
-    source = models.Document.objects.filter(pk=document_id).first()
-    if source is None:
-        return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
     if data.get("author_email") or data.get("author_instance"):
         user, refusal = find_author(data.get("author_email"), data.get("author_instance"))
         if refusal:
@@ -631,6 +638,11 @@ def copy_document(request, document_id):
         user = models.User.objects.filter(sub=data["sub"], is_active=True).first()
         if user is None:
             return not_applied(status.HTTP_404_NOT_FOUND, "no_user")
+    if (response := known(user)) is not None:
+        return response
+    source = models.Document.objects.filter(pk=document_id).first()
+    if source is None:
+        return not_applied(status.HTTP_404_NOT_FOUND, "no_document")
     if not source.get_abilities(user)["duplicate"]:
         return not_applied(status.HTTP_403_FORBIDDEN, "forbidden")
     options = DocumentDuplicationSerializer(data={}, partial=True)
@@ -650,7 +662,7 @@ def copy_document(request, document_id):
             )
     except IntegrityError:
         # Another delivery of the same copy won the key
-        if (response := known()) is not None:
+        if (response := known(user)) is not None:
             return response
         raise
     # Outside the transaction, as Docs does: it calls the collaboration server

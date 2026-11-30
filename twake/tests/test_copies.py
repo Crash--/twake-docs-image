@@ -71,6 +71,23 @@ def test_the_same_key_gives_the_same_copy(admin_client, doc):
     assert models.Document.objects.filter(duplicated_from=doc).count() == 1
 
 
+def test_a_known_key_for_another_document_is_a_conflict(admin_client, doc, alice):
+    """The file the key names now points to another document: its old copy is
+    not the copy of this one."""
+    copy(admin_client, doc)
+    other = factories.DocumentFactory(
+        title="Other", link_reach="restricted", users=[(alice, "owner")]
+    )
+    response = copy(admin_client, other)
+    assert (response.status_code, response.json()["reason"]) == (409, "key_mismatch")
+
+
+def test_a_known_key_for_another_person_is_a_conflict(admin_client, doc):
+    copy(admin_client, doc)
+    response = copy(admin_client, doc, author_email="bob@example.com")
+    assert (response.status_code, response.json()["reason"]) == (409, "key_mismatch")
+
+
 def test_a_copy_that_fails_leaves_no_key(admin_client, doc, no_content):
     no_content.return_value.get_ydoc.side_effect = RuntimeError("down")
     with pytest.raises(RuntimeError):
