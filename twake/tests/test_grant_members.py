@@ -428,6 +428,22 @@ def test_moving_a_document_gives_back_the_accesses_of_its_grants(
     assert len(mail.outbox) == 1
 
 
+def test_an_access_a_grant_takes_back_says_so(admin_client, plan, drive, bob_user):
+    """The grant brings its people in step in one batch: the access.deleted of
+    each person it took back is marked, so that the side service skips it
+    (review of the second QA lot, MBR-11)."""
+    put(admin_client, drive, T0, [BOB])
+    put(admin_client, drive, T1, [])
+    deleted = outbox(events.ACCESS_DELETED)
+    assert [row.data["by_grant"] for row in deleted] == [True]
+
+
+def test_an_access_removed_by_hand_is_not_marked(admin_client, plan, bob_user):
+    access = models.DocumentAccess.objects.create(document=plan, user=bob_user, role="reader")
+    access.delete()
+    assert [row.data["by_grant"] for row in outbox(events.ACCESS_DELETED)] == [False]
+
+
 def test_a_weaker_role_given_by_hand_keeps_the_role_of_the_drive(
     admin_client, session_client, plan, drive, bob_user
 ):

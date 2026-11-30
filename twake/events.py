@@ -192,6 +192,7 @@ def access_deleted(sender, instance, **kwargs):
             "team": instance.team or None,
             "role": instance.role,
             "managed": getattr(instance, "was_managed", False),
+            "by_grant": getattr(instance, "by_grant", False),
         },
     )
 

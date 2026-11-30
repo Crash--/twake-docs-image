@@ -994,6 +994,9 @@ class ManagedAccessesSync:
                 self.report["updated"].append(email)
             entry.delete()
         else:
+            # The grant brings its people in step in one batch: the event says
+            # so, and the side service does not do it again person by person
+            access.by_grant = True
             access.delete()
             self.report["removed"].append(email)
 
