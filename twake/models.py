@@ -158,6 +158,9 @@ class DocumentGestures(models.Model):
     title_at = models.DateTimeField(null=True, blank=True)
     trash_at = models.DateTimeField(null=True, blank=True)
     moved_at = models.DateTimeField(null=True, blank=True)
+    # The date of the last move that took the document in or out of each drive,
+    # by drive id: an older move still applies to the drives no newer one touched
+    drives_at = models.JSONField(default=dict, blank=True)
     # `instance:fileId` of the file copied in Drive, set on the copy
     copied_from = models.CharField(max_length=255, unique=True, null=True, blank=True)
 

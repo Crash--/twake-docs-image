@@ -16,6 +16,7 @@ from django.db import IntegrityError, transaction
 from django.db.models.functions import Lower
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
+from django.utils.dateparse import parse_datetime
 
 from rest_framework import exceptions, status
 from rest_framework.decorators import (
@@ -510,7 +511,14 @@ def find_author(email, instance):
 
 
 def do_gesture(
-    field, document, user, title=None, left=None, arrived=None, by_author=False
+    field,
+    document,
+    user,
+    title=None,
+    left=None,
+    arrived=None,
+    by_author=False,
+    touches=lambda drive: True,
 ):
     """Do a gesture as the API of Docs does it for this user. Returns the
     response that refuses it, None when done or when there is nothing to do.
@@ -549,12 +557,12 @@ def do_gesture(
             # is in the drive it leaves, or already in the one it enters (a
             # replay), may enter another
             return forbidden
-        if left:
+        if left and touches(left):
             for grant in document.twake_grants.filter(
                 source_kind=SourceKind.SHARED_DRIVE, source_id=left
             ):
                 delete_grant(grant)
-        if arrived:
+        if arrived and touches(arrived["source_id"]):
             ensure_drive_grant(
                 document, {**arrived, "role": RoleChoices.EDITOR}
             )
@@ -585,8 +593,26 @@ def apply_gesture(request, document_id):
         kept, _ = DocumentGestures.objects.select_for_update().get_or_create(
             document_id=document_id
         )
+        as_of = data["as_of"]
         date = getattr(kept, column)
-        if date and data["as_of"] < date:
+        stale = bool(date and as_of < date)
+        # A move older than the last one still applies to the drives no newer
+        # move touched: delivered in any order, the moves end in the same drives
+        drives_at = dict(kept.drives_at or {})
+        moved = [
+            drive
+            for drive in (
+                data.get("left"),
+                (data.get("arrived") or {}).get("source_id"),
+            )
+            if drive
+        ]
+
+        def touches(drive):
+            seen = drives_at.get(drive)
+            return seen is None or parse_datetime(seen) <= as_of
+
+        if stale and not (data["field"] == "move" and any(map(touches, moved))):
             return not_applied(status.HTTP_409_CONFLICT)
         document = models.Document.objects.get(pk=document_id)
         refused = do_gesture(
@@ -597,10 +623,16 @@ def apply_gesture(request, document_id):
             data.get("left"),
             data.get("arrived"),
             bool(data.get("author_email") or data.get("author_instance")),
+            touches,
         )
         if refused:
             return refused
-        DocumentGestures.objects.filter(pk=kept.pk).update(**{column: data["as_of"]})
+        dates = {} if stale else {column: as_of}
+        if data["field"] == "move":
+            for drive in filter(touches, moved):
+                drives_at[drive] = as_of.isoformat()
+            dates["drives_at"] = drives_at
+        DocumentGestures.objects.filter(pk=kept.pk).update(**dates)
     return Response({"applied": True})
 
 

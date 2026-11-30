@@ -232,6 +232,27 @@ def test_an_older_move_does_not_touch_the_grants(admin_client, doc):
     assert drive_ids(doc) == []
 
 
+def test_an_older_move_still_takes_the_document_out_of_the_drive_it_left(
+    admin_client, doc
+):
+    """Out of drive-x at T2, moved again at T3 with no drive, delivered last:
+    the drive left keeps no grant (fuzz of 30/11, input « 00113arrrved01330 »)."""
+    apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
+    apply(admin_client, doc, field="move", as_of=T3)
+    apply(admin_client, doc, field="move", as_of=T2, left="drive-x")
+    assert drive_ids(doc) == []
+
+
+def test_an_older_move_between_drives_ends_as_the_date_order(admin_client, doc):
+    """drive-x to drive-y at T2, then drive-y to drive-y at T3, delivered first:
+    the document is in drive-y only."""
+    other = {**DRIVE, "source_id": "drive-y"}
+    apply(admin_client, doc, field="move", as_of=T1, arrived=DRIVE)
+    apply(admin_client, doc, field="move", as_of=T3, left="drive-y", arrived=other)
+    apply(admin_client, doc, field="move", as_of=T2, left="drive-x", arrived=other)
+    assert drive_ids(doc) == ["drive-y"]
+
+
 def test_a_move_by_someone_who_cannot_manage_is_refused(admin_client, doc):
     response = apply(
         admin_client, doc, sub="bob", field="move", as_of=T1, arrived=DRIVE
