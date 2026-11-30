@@ -13,6 +13,7 @@ from urllib.parse import urlencode, urlparse
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.db.models.functions import Lower
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
@@ -498,11 +499,14 @@ def find_author(email, instance):
     host = urlparse(instance if "//" in (instance or "") else f"//{instance or ''}")
     if not instance or not host.hostname:
         return None, (status.HTTP_403_FORBIDDEN, "forbidden")
-    accounts = list(
-        models.User.objects.filter(
-            is_active=True, twake_workplace__workplace_fqdn__iexact=host.hostname
-        )[:2]
-    )
+    # An instance with a port is kept with its port: "alice.example.net:4660"
+    names = {host.hostname}
+    if host.port:
+        names.add(f"{host.hostname}:{host.port}")
+    fqdn = Q()
+    for name in names:
+        fqdn |= Q(twake_workplace__workplace_fqdn__iexact=name)
+    accounts = list(models.User.objects.filter(fqdn, is_active=True)[:2])
     if not accounts:
         return None, (status.HTTP_404_NOT_FOUND, "no_user")
     if len(accounts) > 1 or (email or "").lower() != (accounts[0].email or "").lower():
