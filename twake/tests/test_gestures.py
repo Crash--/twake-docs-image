@@ -268,6 +268,21 @@ def test_an_older_move_without_a_person_counts_the_drive_a_newer_move_left_as_he
     assert sorted(drive_ids(doc)) == ["drive-y", "drive-z"]
 
 
+def test_a_move_without_a_person_that_nothing_proves_yet_says_so(admin_client, doc):
+    """No person, one pointer: T1 drive-x to drive-y, T3 drive-y to drive-z, T3
+    delivered first. drive-y has no grant yet: the refusal says unproven, so
+    that the service tries it again once the older move came (review of
+    b10fa28, case 1)."""
+    apply(admin_client, doc, field="move", as_of="2026-11-28T09:00:00Z", arrived=DRIVE)
+    y = {**DRIVE, "source_id": "drive-y"}
+    z = {**DRIVE, "source_id": "drive-z"}
+    response = move_without_person(admin_client, doc, as_of=T3, left="drive-y", arrived=z)
+    assert (response.status_code, response.json()["reason"]) == (403, "unproven")
+    assert move_without_person(admin_client, doc, as_of=T1, left="drive-x", arrived=y).status_code == 200
+    assert move_without_person(admin_client, doc, as_of=T3, left="drive-y", arrived=z).status_code == 200
+    assert drive_ids(doc) == ["drive-z"]
+
+
 def test_a_move_by_someone_who_cannot_manage_is_refused(admin_client, doc):
     response = apply(
         admin_client, doc, sub="bob", field="move", as_of=T1, arrived=DRIVE
@@ -299,13 +314,14 @@ def test_a_move_without_a_person_poses_no_grant_on_a_document_that_was_not_in_a_
 ):
     """In a drive of an organization nobody acts, so nothing proves that the
     document was in the drive it says it left."""
-    for left in ({}, {"left": "drive-y"}):
+    # Naming a drive it left, an older move may still prove it: unproven
+    for left, reason in (({}, "forbidden"), ({"left": "drive-y"}, "unproven")):
         response = move_without_person(
             admin_client, doc, as_of=T1, arrived=DRIVE, **left
         )
         assert (response.status_code, response.json()) == (
             403,
-            {"applied": False, "reason": "forbidden"},
+            {"applied": False, "reason": reason},
         )
     assert drive_ids(doc) == []
     assert date_of(doc, "moved_at") is None

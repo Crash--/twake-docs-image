@@ -558,8 +558,10 @@ def do_gesture(
         ):
             # Nobody acts in the drive of an organization: only a document that
             # is in the drive it leaves, or already in the one it enters (a
-            # replay), may enter another
-            return forbidden
+            # replay), may enter another. When it names a drive it left, an
+            # older move that brought it there may still be on its way: the
+            # service tries this one again
+            return not_applied(status.HTTP_403_FORBIDDEN, "unproven") if left else forbidden
         if left and touches(left):
             for grant in document.twake_grants.filter(
                 source_kind=SourceKind.SHARED_DRIVE, source_id=left
