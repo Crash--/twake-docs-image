@@ -275,6 +275,18 @@ def test_a_change_older_than_the_full_list_is_ignored(
     assert not GrantMember.objects.filter(grant=group).exists()
 
 
+def test_a_change_older_than_the_full_list_is_ignored_for_a_removed_row(
+    admin_client, plan, group, erin_user
+):
+    """Erin's row was removed at T0; the list of T2 does not have erin: an
+    addition of T1 is stale (fuzz of 30/11, input d0d83135d6d6d6d6726561645f6f6e6c7930)."""
+    post(admin_client, T0, remove=[ERIN])
+    put(admin_client, group, T2, [])
+    post(admin_client, T1, add=[ERIN])
+    assert role_of(erin_user, plan) is None
+    assert GrantMember.objects.get(grant=group).removed
+
+
 def test_a_direct_access_wins_over_the_grants(admin_client, plan, group, bob_user):
     """The strongest role stays, and the direct role comes back with the grant."""
     models.DocumentAccess.objects.create(document=plan, user=bob_user, role="editor")

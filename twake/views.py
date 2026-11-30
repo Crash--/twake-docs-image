@@ -1071,8 +1071,13 @@ def write_member(grant, rows, item, at, removed):
     already decided about them."""
     email = item["email"].lower()
     row = rows.get(email)
-    # A person with no row yet is known from the full list the grant last had
-    newest = row.at if row else grant.members_as_of
+    # The full list the grant last had knows every person: a change older than
+    # it is stale, whether the person has a row or not; a row newer than the
+    # list (a change made while the list was read) wins
+    newest = max(
+        (d for d in (row.at if row else None, grant.members_as_of) if d),
+        default=None,
+    )
     if newest and newest > at:
         return
     values = {"at": at, "removed": removed}
