@@ -111,6 +111,22 @@ def test_the_copy_belongs_to_the_author_when_one_is_named(admin_client, doc, bob
     assert made.get_role(bob) == "owner"
 
 
+def test_an_instance_with_a_port_out_of_range_is_a_bad_request(admin_client, doc):
+    """Never a 500, which the side service would try twenty times: a 400 it
+    dead letters at once."""
+    response = post_copy(
+        admin_client, doc, author_email="bob@example.com", author_instance="http://bob.example.net:99999"
+    )
+    assert (response.status_code, response.json()["reason"]) == (400, "invalid_instance")
+    gesture = admin_client.post(
+        f"/twake/documents/{doc.pk}/gestures/apply/",
+        {"field": "title", "as_of": "2026-11-28T10:00:00Z", "title": "T",
+         "author_email": "bob@example.com", "author_instance": "http://bob.example.net:99999"},
+        format="json",
+    )
+    assert (gesture.status_code, gesture.json()["reason"]) == (400, "invalid_instance")
+
+
 def test_an_author_is_found_on_an_instance_with_a_port(admin_client, doc, bob):
     """The stack names the instance with its port when it has one, as Docs
     keeps it: the author is found by her host and her port."""

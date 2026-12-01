@@ -500,9 +500,14 @@ def find_author(email, instance):
     if not instance or not host.hostname:
         return None, (status.HTTP_403_FORBIDDEN, "forbidden")
     # An instance with a port is kept with its port: "alice.example.net:4660"
+    try:
+        port = host.port
+    except ValueError:
+        # No retry would read it better: a bad request, not a 500
+        return None, (status.HTTP_400_BAD_REQUEST, "invalid_instance")
     names = {host.hostname}
-    if host.port:
-        names.add(f"{host.hostname}:{host.port}")
+    if port:
+        names.add(f"{host.hostname}:{port}")
     fqdn = Q()
     for name in names:
         fqdn |= Q(twake_workplace__workplace_fqdn__iexact=name)
@@ -592,7 +597,9 @@ def apply_gesture(request, document_id):
     if data.get("author_email") or data.get("author_instance"):
         # The person who did the gesture in Drive acts, not the owner of the
         # instance it was done on. A gesture refuses them all the same way.
-        user, _ = find_author(data.get("author_email"), data.get("author_instance"))
+        user, refusal = find_author(data.get("author_email"), data.get("author_instance"))
+        if refusal and refusal[0] == status.HTTP_400_BAD_REQUEST:
+            return not_applied(*refusal)
     elif data.get("sub"):
         user = models.User.objects.filter(sub=data["sub"], is_active=True).first()
         if user is None:
