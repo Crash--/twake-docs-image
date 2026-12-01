@@ -5,6 +5,9 @@ import uuid
 from django.db import transaction
 from django.http import HttpResponse, JsonResponse
 
+from rest_framework import exceptions
+from rest_framework.authentication import SessionAuthentication
+
 from core import models
 
 from . import events, views
@@ -88,7 +91,9 @@ class LeaveHeldByGrantMiddleware:
             accesses = [
                 access
                 for access in models.DocumentAccess.objects.filter(
-                    pk=view_kwargs.get("pk"), user__isnull=False
+                    pk=view_kwargs.get("pk"),
+                    document_id=view_kwargs.get("resource_id"),
+                    user__isnull=False,
                 ).select_related("document", "twake_managed", "user")
                 if access.user_id == user.id or access.get_abilities(user)["destroy"]
             ]
@@ -104,6 +109,11 @@ class LeaveHeldByGrantMiddleware:
                 held.append((access, managed, from_grants))
         if not held:
             return None
+        # Answered before the view: the CSRF check of DRF is done here
+        try:
+            SessionAuthentication().enforce_csrf(request)
+        except exceptions.PermissionDenied as error:
+            return JsonResponse({"detail": str(error.detail)}, status=403)
         if any(not managed.previous_role for _, managed, _ in held):
             names = sorted(
                 {

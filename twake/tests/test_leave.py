@@ -129,3 +129,41 @@ def test_a_reader_cannot_remove_the_direct_role_of_another(plan, team, bob):
     assert response.status_code == 403
     assert response.json().get("code") != "held_by_grant"
     assert models.DocumentAccess.objects.get(pk=access.pk).role == "administrator"
+
+
+def csrf_client_of(user):
+    client = APIClient(enforce_csrf_checks=True)
+    client.force_login(user)
+    return client
+
+
+def test_leaving_needs_the_csrf_token(plan, team, bob):
+    access = held(plan, bob, previous="administrator")
+    models.DocumentAccess.objects.filter(pk=access.pk).update(role="administrator")
+
+    response = csrf_client_of(bob).post(f"{API}documents/{plan.pk}/leave/")
+
+    assert response.status_code == 403
+    assert models.DocumentAccess.objects.get(pk=access.pk).role == "administrator"
+
+
+def test_removing_a_line_needs_the_csrf_token(plan, team, alice, bob):
+    access = held(plan, bob, previous="administrator")
+    models.DocumentAccess.objects.filter(pk=access.pk).update(role="administrator")
+
+    response = csrf_client_of(alice).delete(
+        f"{API}documents/{plan.pk}/accesses/{access.pk}/"
+    )
+
+    assert response.status_code == 403
+    assert models.DocumentAccess.objects.get(pk=access.pk).role == "administrator"
+
+
+def test_a_line_is_removed_under_its_own_document_only(plan, team, alice, bob):
+    access = held(plan, bob, previous="administrator")
+    models.DocumentAccess.objects.filter(pk=access.pk).update(role="administrator")
+    other = factories.DocumentFactory(users=[(alice, "owner")])
+
+    client_of(alice).delete(f"{API}documents/{other.pk}/accesses/{access.pk}/")
+
+    assert models.DocumentAccess.objects.get(pk=access.pk).role == "administrator"
