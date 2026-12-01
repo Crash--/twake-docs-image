@@ -13,19 +13,25 @@ COPY --chown=1000:1000 . /app/
 ENV TWAKE_SHARE_FRAME_ANCESTORS=""
 
 # The base entrypoint runs nginx directly, without the templates of the nginx
-# image: the value is written here before nginx starts
+# image: the value is written here before nginx starts. A command that starts
+# nginx itself keeps the default file, the https siblings.
+COPY --chmod=666 <<'EOF' /tmp/twake-ancestors.conf
+map "" $twake_configured_ancestors { default ""; }
+EOF
 COPY --chmod=755 <<'EOF' /usr/local/bin/twake-front
 #!/bin/sh
 set -e
+cr=$(printf '\r')
+nl='
+'
 case "$TWAKE_SHARE_FRAME_ANCESTORS" in
-  *[\"\;\\\$\{\}]*)
+  *[\"\;\\\$\{\},]* | *"$cr"* | *"$nl"*)
     echo "TWAKE_SHARE_FRAME_ANCESTORS takes origins only" >&2
     exit 1
     ;;
 esac
-mkdir -p /tmp/twake
 printf 'map "" $twake_configured_ancestors { default "%s"; }\n' \
-  "$TWAKE_SHARE_FRAME_ANCESTORS" > /tmp/twake/ancestors.conf
+  "$TWAKE_SHARE_FRAME_ANCESTORS" > /tmp/twake-ancestors.conf
 exec nginx -g 'daemon off;'
 EOF
 CMD ["twake-front"]
@@ -33,7 +39,7 @@ CMD ["twake-front"]
 # The upstream server, plus the share page of the SHARE intent, which Drive
 # frames: every other page still refuses any frame.
 COPY <<'EOF' /etc/nginx/conf.d/default.conf
-include /tmp/twake/ancestors.conf;
+include /tmp/twake-ancestors.conf;
 
 map $host $twake_sibling_ancestors {
   "~^[^.]+\.(?<parent>.+)$" "https://*.$parent";
