@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import time
+from collections import defaultdict
 from functools import partial
 from urllib.parse import urlencode, urlparse
 
@@ -1142,7 +1143,10 @@ def account_emails(members):
     """The e-mail of the Docs account of the members no account has the e-mail
     of: the account of their sub, else the one account of their instance. The
     e-mail of an instance may differ from the one of the account (astra B1).
-    An instance of several accounts names nobody: the member is invited."""
+    The sub of a group member is her LDAP uid, unique within her organisation
+    only: a group names an account of its organisation, by sub or instance. An
+    instance names one person wherever her drive is. Several active accounts
+    name nobody: the member is invited."""
     emails = {member.email for member in members}
     known = set(
         models.User.objects.annotate(lowered=Lower("email"))
@@ -1152,25 +1156,35 @@ def account_emails(members):
     others = [member for member in members if member.email not in known]
     if not others:
         return {}
-    by_sub = dict(
-        models.User.objects.filter(
-            sub__in={member.sub for member in others if member.sub}
-        ).values_list("sub", "email")
-    )
-    by_instance = {}
-    for fqdn, email in (
+    by_sub = defaultdict(list)
+    for sub, email, org in models.User.objects.filter(
+        is_active=True, sub__in={member.sub for member in others if member.sub}
+    ).values_list("sub", "email", "twake_workplace__organization_id"):
+        by_sub[sub].append((email, org))
+    by_instance = defaultdict(list)
+    for fqdn, email, org in (
         WorkplaceUser.objects.annotate(lowered=Lower("workplace_fqdn"))
         .filter(
-            lowered__in={m.workplace_fqdn.lower() for m in others if m.workplace_fqdn}
+            user__is_active=True,
+            lowered__in={m.workplace_fqdn.lower() for m in others if m.workplace_fqdn},
         )
-        .values_list("lowered", "user__email")
+        .values_list("lowered", "user__email", "organization_id")
     ):
-        by_instance[fqdn] = None if fqdn in by_instance else email
+        by_instance[fqdn].append((email, org))
+
+    def one(candidates, org):
+        found = [email for email, its_org in candidates if org is None or its_org == org]
+        return found[0] if len(found) == 1 else None
+
     accounts = {}
     for member in others:
-        email = by_sub.get(member.sub) if member.sub else None
+        grant = member.grant
+        org = grant.organization_id if grant.source_kind == SourceKind.GROUP else None
+        email = None
+        if member.sub and org:
+            email = one(by_sub.get(member.sub, []), org)
         if not email and member.workplace_fqdn:
-            email = by_instance.get(member.workplace_fqdn.lower())
+            email = one(by_instance.get(member.workplace_fqdn.lower(), []), org)
         if email:
             accounts[member.email] = email.lower()
     return accounts

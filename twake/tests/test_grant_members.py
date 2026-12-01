@@ -1,5 +1,7 @@
 """The members of the grants, and the accesses Docs derives from them."""
 
+import datetime
+
 from django.core import mail
 
 import pytest
@@ -488,6 +490,7 @@ def test_a_member_named_by_another_email_gets_the_access_of_her_instance(
 def test_a_member_named_by_another_email_gets_the_access_of_her_sub(
     admin_client, plan, group, bob_user
 ):
+    WorkplaceUser.objects.create(user=bob_user, organization_id="acme")
     put(
         admin_client,
         group,
@@ -538,3 +541,59 @@ def test_an_account_created_after_the_list_gets_the_access_of_her_instance(
     bob = models.User.objects.get(sub="bob")
     assert role_of(bob, plan) == "editor"
     assert not models.Invitation.objects.filter(document=plan).exists()
+
+
+def test_a_group_member_is_never_the_account_of_another_organisation(
+    admin_client, plan, group, bob_user
+):
+    """The sub of a group member is her LDAP uid: the same uid in another
+    organisation is another person (review of cb9d329, C1)."""
+    WorkplaceUser.objects.create(
+        user=bob_user, workplace_fqdn=BOB["workplace_fqdn"], organization_id="beta"
+    )
+
+    put(admin_client, group, T0, [{**BOB, "email": "bob.martin@acme-mail.test"}])
+
+    assert role_of(bob_user, plan) is None
+    assert models.Invitation.objects.filter(
+        document=plan, email="bob.martin@acme-mail.test"
+    ).exists()
+
+
+def test_a_deactivated_account_takes_no_access_and_is_not_counted(
+    admin_client, plan, drive, bob_user
+):
+    gone = factories.UserFactory(email="gone@docs-drive.test", is_active=False)
+    for user in (bob_user, gone):
+        WorkplaceUser.objects.create(user=user, workplace_fqdn=BOB["workplace_fqdn"])
+
+    put(admin_client, drive, T0, [{**BOB, "email": "x@instance-mail.test", "sub": ""}])
+
+    assert role_of(bob_user, plan) == "editor"
+    assert role_of(gone, plan) is None
+
+
+def test_the_instance_of_a_member_is_compared_without_case(
+    admin_client, plan, drive, bob_user
+):
+    WorkplaceUser.objects.create(user=bob_user, workplace_fqdn="Bob.Example.NET")
+
+    put(
+        admin_client,
+        drive,
+        T0,
+        [{**BOB, "email": "x@instance-mail.test", "sub": "", "workplace_fqdn": "bob.example.net"}],
+    )
+
+    assert role_of(bob_user, plan) == "editor"
+
+
+def test_a_list_older_than_the_one_of_the_grant_changes_nothing(plan, drive, bob_user):
+    from twake import views
+
+    views.write_members(drive, [BOB], datetime.datetime(2026, 11, 27, 10, 0, 5, tzinfo=datetime.UTC))
+    views.write_members(drive, [], datetime.datetime(2026, 11, 27, 10, 0, 1, tzinfo=datetime.UTC))
+
+    drive.refresh_from_db()
+    assert drive.members_as_of.second == 5
+    assert drive.members.filter(email=BOB["email"], removed=False).exists()
