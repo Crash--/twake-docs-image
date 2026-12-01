@@ -62,9 +62,9 @@ class DocumentMovedMiddleware:
 
 class LeaveHeldByGrantMiddleware:
     """
-    Leaving a document a grant gives, or deleting one's own access to it, is
-    refused: the next recompute of the grant would give it back (MBR-11,
-    MBR-12). When the person also has a direct role, only that role goes.
+    Leaving a document a grant gives, or deleting an access to it, is refused:
+    the next recompute of the grant would give it back (MBR-11, MBR-12). When
+    the person also has a direct role, only that role goes (RV-01).
     """
 
     def __init__(self, get_response):
@@ -81,17 +81,25 @@ class LeaveHeldByGrantMiddleware:
         if request.method == "POST" and match.url_name == "documents-leave":
             accesses = models.DocumentAccess.objects.filter(
                 document_id=view_kwargs.get("pk"), user=user
-            )
+            ).select_related("document", "twake_managed", "user")
         elif request.method == "DELETE" and match.url_name == "document_accesses-detail":
-            accesses = models.DocumentAccess.objects.filter(
-                pk=view_kwargs.get("pk"), user=user
-            )
+            # Removing the line of another, held by a grant too, is the same
+            # (RV-01): her direct role goes, the grant's stays
+            accesses = [
+                access
+                for access in models.DocumentAccess.objects.filter(
+                    pk=view_kwargs.get("pk"), user__isnull=False
+                ).select_related("document", "twake_managed", "user")
+                if access.user_id == user.id or access.get_abilities(user)["destroy"]
+            ]
         else:
             return None
         held = []
-        for access in accesses.select_related("document", "twake_managed"):
+        for access in accesses:
             managed = getattr(access, "twake_managed", None)
-            from_grants = views.wanted_accesses(access.document).get(user.email.lower())
+            from_grants = views.wanted_accesses(access.document).get(
+                access.user.email.lower()
+            )
             if managed is not None and from_grants is not None:
                 held.append((access, managed, from_grants))
         if not held:
@@ -102,7 +110,9 @@ class LeaveHeldByGrantMiddleware:
                     grant.name or grant.source_id
                     for grant in Grant.objects.filter(
                         document__in=[access.document for access, _, _ in held],
-                        members__email=user.email.lower(),
+                        members__email__in=[
+                            access.user.email.lower() for access, _, _ in held
+                        ],
                         members__removed=False,
                     )
                 }

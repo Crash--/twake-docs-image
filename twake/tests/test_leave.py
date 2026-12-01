@@ -91,3 +91,41 @@ def test_leaving_a_document_no_grant_gives_is_left_to_docs(plan, bob):
 
     assert response.status_code == 204
     assert not models.DocumentAccess.objects.filter(document=plan, user=bob).exists()
+
+
+def test_an_administrator_removing_a_direct_role_leaves_the_role_of_the_drive(
+    plan, team, alice, bob
+):
+    """bob was shared by hand and is editor through the drive: alice removes
+    his line, only the direct role goes (twake-qa of 01/12, RV-01)."""
+    access = held(plan, bob, previous="administrator")
+    models.DocumentAccess.objects.filter(pk=access.pk).update(role="administrator")
+
+    response = client_of(alice).delete(f"{API}documents/{plan.pk}/accesses/{access.pk}/")
+
+    assert response.status_code == 204
+    assert models.DocumentAccess.objects.get(pk=access.pk).role == "editor"
+    assert ManagedAccess.objects.get(access=access).previous_role == ""
+
+
+def test_an_administrator_removing_the_line_of_a_drive_is_refused(plan, team, alice, bob):
+    access = held(plan, bob)
+
+    response = client_of(alice).delete(f"{API}documents/{plan.pk}/accesses/{access.pk}/")
+
+    assert response.status_code == 403
+    assert response.json() == {"code": "held_by_grant", "grants": ["Équipe"]}
+    assert models.DocumentAccess.objects.get(pk=access.pk).role == "editor"
+
+
+def test_a_reader_cannot_remove_the_direct_role_of_another(plan, team, bob):
+    access = held(plan, bob, previous="administrator")
+    models.DocumentAccess.objects.filter(pk=access.pk).update(role="administrator")
+    carol = factories.UserFactory()
+    models.DocumentAccess.objects.create(document=plan, user=carol, role="reader")
+
+    response = client_of(carol).delete(f"{API}documents/{plan.pk}/accesses/{access.pk}/")
+
+    assert response.status_code == 403
+    assert response.json().get("code") != "held_by_grant"
+    assert models.DocumentAccess.objects.get(pk=access.pk).role == "administrator"
