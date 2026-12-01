@@ -99,6 +99,16 @@ def test_a_group_grant_waits_for_the_directory(doc, alice, directory):
     assert not Grant.objects.exists()
 
 
+@pytest.mark.parametrize("dots", [".", ".."])
+def test_a_dot_segment_is_no_group_id(doc, alice, directory, dots):
+    """The URL would drop it and ask ldap-rest for the organization itself."""
+    response = post_group(alice, doc, external_id=dots)
+
+    assert response.status_code == 400
+    assert not Grant.objects.exists()
+    directory.assert_not_called()
+
+
 def test_the_source_of_a_group_is_computed_by_docs(doc, alice):
     response = post_group(
         alice,

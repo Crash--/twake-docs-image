@@ -37,6 +37,13 @@ def test_a_group_ldap_rest_does_not_find_in_the_organization_does_not_exist(stat
 
 
 @responses.activate
+@pytest.mark.parametrize("ids", [("acme", "."), ("acme", ".."), ("..", "rh"), ("acme", "")])
+def test_a_dot_segment_is_no_group_and_calls_nothing(ids):
+    assert ldap.group_exists(*ids) is False
+    assert len(responses.calls) == 0
+
+
+@responses.activate
 def test_an_id_cannot_leave_the_path_of_the_organization():
     responses.get(f"{URL}/v1/organizations/acme/groups/..%2F..%2Fbeta", status=404)
     assert ldap.group_exists("acme", "../../beta") is False

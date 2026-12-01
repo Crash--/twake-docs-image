@@ -92,6 +92,12 @@ class GroupGrantSerializer(serializers.Serializer):
         choices=[r for r in RoleChoices.values if r != RoleChoices.OWNER]
     )
 
+    def validate_external_id(self, value):
+        # A segment of the URL of ldap-rest: "." or ".." would be dropped there
+        if value.strip() in (".", ".."):
+            raise serializers.ValidationError("Not an id of a group.")
+        return value
+
 
 class GrantChangeSerializer(serializers.ModelSerializer):
     """`PATCH …/grants/{id}/` from the modal: the role and the name only."""

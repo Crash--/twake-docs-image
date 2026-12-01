@@ -18,6 +18,9 @@ def group_exists(organization_id, external_id):
     base = settings.TWAKE_LDAP_REST_URL.rstrip("/")
     if not base:
         raise DirectoryUnavailable("TWAKE_LDAP_REST_URL is not set")
+    # requests drops a "." or ".." segment: the URL would name another route
+    if {organization_id, external_id} & {"", ".", ".."}:
+        return False
     url = (
         f"{base}/v1/organizations/{quote(organization_id, safe='')}"
         f"/groups/{quote(external_id, safe='')}"
