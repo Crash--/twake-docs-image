@@ -1,13 +1,17 @@
 """`POST /twake/documents/{id}/gestures/apply/`: a gesture of Drive applied and
 dated in one transaction, refused when older than the last one."""
 
+import datetime
 import uuid
+
+from django.core import mail
 
 import pytest
 
 from core import factories, models
 
-from twake.models import DocumentGestures, WorkplaceUser
+from twake import views
+from twake.models import DocumentGestures, Grant, GrantMember, WorkplaceUser
 
 from .conftest import named
 
@@ -342,6 +346,60 @@ def test_a_move_without_a_person_swaps_the_grant_of_the_drive_it_left(
     )
     assert replay.status_code == 200
     assert drive_ids(doc) == ["drive-x"]
+
+
+def test_a_member_of_both_drives_keeps_the_document_through_a_move(
+    admin_client, doc, alice
+):
+    """Docs knows the members of drive-x from another of its documents: the grant
+    the move poses has them at once, so frank, in both drives, keeps his access
+    and gets no second e-mail (twake-qa of 01/12, MOV-22)."""
+    frank, gina, erin = (
+        factories.UserFactory(email=f"{name}@example.com") for name in ("frank", "gina", "erin")
+    )
+    as_of = datetime.datetime(2026, 11, 28, 9, tzinfo=datetime.UTC)
+    sibling = factories.DocumentFactory(users=[(alice, "owner")])
+    on_sibling = Grant.objects.create(
+        document=sibling,
+        source_kind="shared_drive",
+        members_as_of=as_of,
+        role="editor",
+        **DRIVE,
+    )
+    for person in (frank, erin):
+        GrantMember.objects.create(grant=on_sibling, email=person.email, at=as_of)
+    apply(admin_client, doc, field="move", as_of=T1, arrived={**DRIVE, "source_id": "drive-y"})
+    in_y = doc.twake_grants.get()
+    for person in (frank, gina):
+        GrantMember.objects.create(grant=in_y, email=person.email, at=as_of)
+    views.recompute_accesses(doc, notify=False)
+    frank_access = models.DocumentAccess.objects.get(document=doc, user=frank)
+    mail.outbox.clear()
+
+    response = apply(admin_client, doc, field="move", as_of=T2, left="drive-y", arrived=DRIVE)
+
+    assert response.status_code == 200
+    assert models.DocumentAccess.objects.get(document=doc, user=frank).pk == frank_access.pk
+    assert not models.DocumentAccess.objects.filter(document=doc, user=gina).exists()
+    assert models.DocumentAccess.objects.get(document=doc, user=erin).role == "editor"
+    assert [m.to for m in mail.outbox] == [[erin.email]]
+    in_x = doc.twake_grants.get()
+    assert (in_x.source_id, in_x.members_as_of, in_x.member_count) == ("drive-x", as_of, 2)
+
+    # The list the stack gives next changes nothing
+    later = admin_client.put(
+        f"/twake/grants/{in_x.pk}/members/",
+        {
+            "as_of": "2026-11-28T10:00:10Z",
+            "members": [
+                {"email": p.email, "read_only": False} for p in (frank, erin)
+            ],
+        },
+        format="json",
+    )
+    assert later.status_code == 200, later.json()
+    assert len(mail.outbox) == 1
+    assert models.DocumentAccess.objects.get(document=doc, user=frank).pk == frank_access.pk
 
 
 @pytest.fixture

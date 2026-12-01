@@ -580,16 +580,53 @@ def do_gesture(
             # older move that brought it there may still be on its way: the
             # service tries this one again
             return not_applied(status.HTTP_403_FORBIDDEN, "unproven") if left else forbidden
-        if left and touches(left):
-            for grant in document.twake_grants.filter(
-                source_kind=SourceKind.SHARED_DRIVE, source_id=left
-            ):
-                delete_grant(grant)
+        # The drive entered first, with the members Docs knows of it, then the
+        # one left, in one recompute: a member of both keeps her access (MOV-22)
         if arrived and touches(arrived["source_id"]):
-            ensure_drive_grant(
+            serializer, created = ensure_drive_grant(
                 document, {**arrived, "role": RoleChoices.EDITOR}
             )
+            if created:
+                copy_known_members(serializer.instance)
+        if left and touches(left) and not (arrived and arrived["source_id"] == left):
+            document.twake_grants.filter(
+                source_kind=SourceKind.SHARED_DRIVE, source_id=left
+            ).delete()
+        if (arrived and touches(arrived["source_id"])) or (left and touches(left)):
+            recompute_accesses(document)
     return None
+
+
+def copy_known_members(grant):
+    """Give a drive grant new on a document the members of the last full list
+    another document of that drive got. Their dates are kept: the list the
+    stack sends for this grant is newer, and settles it."""
+    known = (
+        Grant.objects.filter(
+            source_kind=SourceKind.SHARED_DRIVE,
+            source_id=grant.source_id,
+            members_as_of__isnull=False,
+        )
+        .exclude(pk=grant.pk)
+        .order_by("-members_as_of")
+        .first()
+    )
+    if known is None:
+        return
+    GrantMember.objects.bulk_create(
+        GrantMember(
+            grant=grant,
+            email=member.email,
+            sub=member.sub,
+            workplace_fqdn=member.workplace_fqdn,
+            read_only=member.read_only,
+            at=member.at,
+            removed=member.removed,
+        )
+        for member in known.members.all()
+    )
+    Grant.objects.filter(pk=grant.pk).update(members_as_of=known.members_as_of)
+    count_members(grant)
 
 
 @admin_route(["POST"])
