@@ -4,6 +4,8 @@ from core.authentication.backends import (
     OIDCAuthenticationBackend as DocsOIDCAuthenticationBackend,
 )
 
+from .models import WorkplaceUser
+
 WORKPLACE_FQDN_SESSION_KEY = "twake_workplace_fqdn"
 WORKPLACE_FQDN_CLAIM = "workplaceFqdn"
 
@@ -26,6 +28,15 @@ class OIDCAuthenticationBackend(DocsOIDCAuthenticationBackend):
             fqdn = getattr(self, "_twake_workplace_fqdn", None)
             if fqdn:
                 request.session[WORKPLACE_FQDN_SESSION_KEY] = fqdn
+                # An account made by this login has no instance in Docs yet: the
+                # grants that name her by her instance give her their access
+                # (astra B1)
+                WorkplaceUser.objects.update_or_create(
+                    user=user, defaults={"workplace_fqdn": fqdn}
+                )
+                from .views import named_otherwise  # views imports this module
+
+                named_otherwise(user)
             else:
                 request.session.pop(WORKPLACE_FQDN_SESSION_KEY, None)
         return user
