@@ -13,6 +13,7 @@ from rest_framework.test import APIClient
 
 from core import factories, models
 
+from twake import directory as directory_module
 from twake import events, views
 from twake.models import Grant, ManagedAccess, Outbox, WorkplaceUser
 from twake.relay import Relay, purge_sent
@@ -71,6 +72,30 @@ def test_a_group_is_refused_to_a_person_without_an_organization(bob):
     assert post_group(bob, doc).status_code == 403
     WorkplaceUser.objects.create(user=bob, organization_id="")
     assert post_group(bob, doc).status_code == 403
+    assert not Grant.objects.exists()
+
+
+def test_a_group_the_directory_does_not_know_in_the_organization_is_refused(
+    doc, alice, directory
+):
+    """An invented id, or the id of a group of another organization under the
+    organization of the person (twake-qa of 01/12, RV-07)."""
+    directory.return_value = False
+
+    response = post_group(alice, doc, external_id="beta-direction")
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "unknown_group"
+    assert not Grant.objects.exists()
+    directory.assert_called_once_with("acme", "beta-direction")
+
+
+def test_a_group_grant_waits_for_the_directory(doc, alice, directory):
+    directory.side_effect = directory_module.DirectoryUnavailable("timeout")
+
+    response = post_group(alice, doc)
+
+    assert response.status_code == 503
     assert not Grant.objects.exists()
 
 

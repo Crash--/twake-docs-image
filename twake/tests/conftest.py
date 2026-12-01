@@ -34,6 +34,13 @@ def mock_indexer():
 
 
 @pytest.fixture(autouse=True)
+def directory():
+    """Every group exists in ldap-rest, unless a test says otherwise."""
+    with mock.patch("twake.directory.group_exists", return_value=True) as exists:
+        yield exists
+
+
+@pytest.fixture(autouse=True)
 def s2s_token(settings):
     """The server-to-server token of the tests."""
     settings.SERVER_TO_SERVER_API_TOKENS = [S2S_TOKEN]

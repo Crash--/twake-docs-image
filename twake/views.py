@@ -37,7 +37,7 @@ from core.tasks.access import reset_service_connections_on_commit
 from core.tasks.documents import sync_service_restorations_in_cascade
 from core.utils.treebeard import create_tree_node_with_retry
 
-from . import events, serializers
+from . import directory, events, serializers
 from .authentication import TwakeServerToServerAuthentication
 from .entry_points import drive_members_of, drives_of, find_people
 from .entry_points import entry_points as compute_entry_points
@@ -280,6 +280,15 @@ def grants(request, document_id):
         raise exceptions.PermissionDenied(
             "A group of another organization cannot be shared with."
         )
+    try:
+        known = directory.group_exists(data["organization_id"], data["external_id"])
+    except directory.DirectoryUnavailable:
+        return Response(
+            {"code": "directory_unavailable"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if not known:
+        return Response({"code": "unknown_group"}, status=status.HTTP_400_BAD_REQUEST)
     source_id = group_doc_id(data["organization_id"], data["external_id"])
     existing = Grant.objects.filter(
         document=document, source_kind=SourceKind.GROUP, source_id=source_id
