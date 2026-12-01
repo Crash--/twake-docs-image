@@ -1180,6 +1180,9 @@ def account_emails(members):
     for member in others:
         grant = member.grant
         org = grant.organization_id if grant.source_kind == SourceKind.GROUP else None
+        # A group grant posed before its organisation was kept names nobody
+        if grant.source_kind == SourceKind.GROUP and not org:
+            continue
         email = None
         if member.sub and org:
             email = one(by_sub.get(member.sub, []), org)

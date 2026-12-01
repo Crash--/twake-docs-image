@@ -597,3 +597,61 @@ def test_a_list_older_than_the_one_of_the_grant_changes_nothing(plan, drive, bob
     drive.refresh_from_db()
     assert drive.members_as_of.second == 5
     assert drive.members.filter(email=BOB["email"], removed=False).exists()
+
+
+def test_a_group_grant_without_organisation_links_nobody(admin_client, plan, bob_user):
+    """A group grant posed before the organisation was kept: its members are
+    named by e-mail only, never by an instance of any organisation."""
+    old = Grant.objects.create(
+        document=plan, source_kind="group", source_id=GROUP, role="reader"
+    )
+    WorkplaceUser.objects.create(
+        user=bob_user, workplace_fqdn=BOB["workplace_fqdn"], organization_id="acme"
+    )
+
+    put(admin_client, old, T0, [{**BOB, "email": "bob.martin@acme-mail.test"}])
+
+    assert role_of(bob_user, plan) is None
+
+
+def test_the_instance_of_a_member_is_compared_without_case_on_her_side(
+    admin_client, plan, drive, bob_user
+):
+    WorkplaceUser.objects.create(user=bob_user, workplace_fqdn="bob.example.net")
+
+    put(
+        admin_client,
+        drive,
+        T0,
+        [{**BOB, "email": "x@instance-mail.test", "sub": "", "workplace_fqdn": "BOB.Example.NET"}],
+    )
+
+    assert role_of(bob_user, plan) == "editor"
+
+
+def test_a_deactivated_account_is_not_linked_by_its_sub(
+    admin_client, plan, group, bob_user
+):
+    WorkplaceUser.objects.create(user=bob_user, organization_id="acme")
+    models.User.objects.filter(pk=bob_user.pk).update(is_active=False)
+
+    put(admin_client, group, T0, [{**BOB, "email": "bob.martin@acme-mail.test", "workplace_fqdn": ""}])
+
+    assert role_of(bob_user, plan) is None
+
+
+def test_a_group_member_is_the_account_of_her_instance_in_the_organisation(
+    admin_client, plan, group, bob_user
+):
+    WorkplaceUser.objects.create(
+        user=bob_user, workplace_fqdn=BOB["workplace_fqdn"], organization_id="acme"
+    )
+    other = factories.UserFactory(email="other@docs-drive.test")
+    WorkplaceUser.objects.create(
+        user=other, workplace_fqdn=BOB["workplace_fqdn"], organization_id="beta"
+    )
+
+    put(admin_client, group, T0, [{**BOB, "email": "bob.martin@acme-mail.test", "sub": ""}])
+
+    assert role_of(bob_user, plan) == "reader"
+    assert role_of(other, plan) is None
