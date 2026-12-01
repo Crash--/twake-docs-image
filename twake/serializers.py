@@ -223,6 +223,14 @@ class ArrivedDriveSerializer(serializers.Serializer):
     source_id = serializers.CharField(max_length=255)
     owner_instance = serializers.CharField(max_length=255)
     name = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    # The members of the drive, as the stack read them with the move
+    members = MemberSerializer(many=True, required=False)
+    members_as_of = serializers.DateTimeField(required=False)
+
+    def validate(self, attrs):
+        if ("members" in attrs) != ("members_as_of" in attrs):
+            raise serializers.ValidationError("members and members_as_of go together.")
+        return attrs
 
 
 def check_author_pair(attrs):

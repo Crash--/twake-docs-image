@@ -583,10 +583,16 @@ def do_gesture(
         # The drive entered first, with the members Docs knows of it, then the
         # one left, in one recompute: a member of both keeps her access (MOV-22)
         if arrived and touches(arrived["source_id"]):
+            arrived = dict(arrived)
+            members = arrived.pop("members", None)
+            members_as_of = arrived.pop("members_as_of", None)
             serializer, created = ensure_drive_grant(
                 document, {**arrived, "role": RoleChoices.EDITOR}
             )
-            if created:
+            # The members the stack read with the move, else the last list known
+            if members_as_of is not None:
+                write_members(serializer.instance, members, members_as_of)
+            elif created:
                 copy_known_members(serializer.instance)
         if left and touches(left) and not (arrived and arrived["source_id"] == left):
             document.twake_grants.filter(
@@ -1213,20 +1219,31 @@ def grant_members(request, grant_id):
                 {"as_of": ["A more recent list of members was already given."]},
                 status=status.HTTP_409_CONFLICT,
             )
-        rows = {row.email: row for row in grant.members.all()}
-        listed = set()
-        for item in serializer.validated_data["members"]:
-            listed.add(item["email"].lower())
-            write_member(grant, rows, item, as_of, removed=False)
-        for email, row in rows.items():
-            if email not in listed and not row.removed and row.at < as_of:
-                row.removed = True
-                row.at = as_of
-                row.save(update_fields=["removed", "at"])
-        Grant.objects.filter(pk=grant.pk).update(members_as_of=as_of)
+        write_members(grant, serializer.validated_data["members"], as_of)
         report = recompute_accesses(grant.document)
         body = describe_changes(grant.document, report, grant)
     return Response({**body, "unknown": report["unknown"]})
+
+
+def write_members(grant, members, as_of):
+    """Write the complete list of the members of a grant, read at `as_of`. A
+    member who is not in it and whose row is older is marked removed; a list
+    older than the last one given changes nothing."""
+    grant = Grant.objects.select_for_update().get(pk=grant.pk)
+    if grant.members_as_of and as_of < grant.members_as_of:
+        return
+    rows = {row.email: row for row in grant.members.all()}
+    listed = set()
+    for item in members:
+        listed.add(item["email"].lower())
+        write_member(grant, rows, item, as_of, removed=False)
+    for email, row in rows.items():
+        if email not in listed and not row.removed and row.at < as_of:
+            row.removed = True
+            row.at = as_of
+            row.save(update_fields=["removed", "at"])
+    Grant.objects.filter(pk=grant.pk).update(members_as_of=as_of)
+    count_members(grant)
 
 
 @admin_route(["POST"])

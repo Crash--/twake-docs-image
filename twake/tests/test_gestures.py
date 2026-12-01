@@ -402,6 +402,70 @@ def test_a_member_of_both_drives_keeps_the_document_through_a_move(
     assert models.DocumentAccess.objects.get(document=doc, user=frank).pk == frank_access.pk
 
 
+def test_a_move_gives_the_members_it_carries_even_to_a_drive_docs_does_not_know(
+    admin_client, doc
+):
+    """The stack sends the members of the drive entered with the move: Docs needs
+    no other document of that drive (MOV-22, option b)."""
+    frank, gina, erin = (
+        factories.UserFactory(email=f"{name}@example.com")
+        for name in ("frank", "gina", "erin")
+    )
+    apply(admin_client, doc, field="move", as_of=T1, arrived={**DRIVE, "source_id": "drive-y"})
+    for person in (frank, gina):
+        GrantMember.objects.create(
+            grant=doc.twake_grants.get(), email=person.email, at=datetime.datetime(2026, 11, 28, 9, tzinfo=datetime.UTC)
+        )
+    views.recompute_accesses(doc, notify=False)
+    frank_access = models.DocumentAccess.objects.get(document=doc, user=frank)
+    mail.outbox.clear()
+    members = [
+        {"email": frank.email, "read_only": False},
+        {"email": erin.email, "read_only": True},
+    ]
+
+    response = apply(
+        admin_client,
+        doc,
+        field="move",
+        as_of=T2,
+        left="drive-y",
+        arrived={**DRIVE, "members": members, "members_as_of": "2026-11-28T10:00:01Z"},
+    )
+
+    assert response.status_code == 200, response.json()
+    assert models.DocumentAccess.objects.get(document=doc, user=frank).pk == frank_access.pk
+    assert not models.DocumentAccess.objects.filter(document=doc, user=gina).exists()
+    assert models.DocumentAccess.objects.get(document=doc, user=erin).role == "reader"
+    assert [m.to for m in mail.outbox] == [[erin.email]]
+    in_x = doc.twake_grants.get()
+    assert (in_x.source_id, in_x.member_count) == ("drive-x", 2)
+    assert in_x.members_as_of.isoformat()[:19] == "2026-11-28T10:00:01"
+
+    # The list the stack gives next, newer, changes nothing; an older one is refused
+    def put(as_of):
+        return admin_client.put(
+            f"/twake/grants/{in_x.pk}/members/",
+            {"as_of": as_of, "members": members},
+            format="json",
+        )
+
+    assert put("2026-11-28T10:00:00Z").status_code == 409
+    assert put("2026-11-28T10:00:10Z").status_code == 200
+    assert len(mail.outbox) == 1
+
+
+def test_the_members_of_a_move_and_their_date_go_together(admin_client, doc):
+    response = apply(
+        admin_client,
+        doc,
+        field="move",
+        as_of=T1,
+        arrived={**DRIVE, "members": [{"email": "frank@example.com"}]},
+    )
+    assert response.status_code == 400
+
+
 @pytest.fixture
 def in_drive_x(admin_client, doc):
     """The document sits in drive X, so the rule of the drive left would let a
