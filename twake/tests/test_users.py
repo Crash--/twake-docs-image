@@ -103,6 +103,40 @@ def test_list_users_is_paginated_with_the_instance(admin_client):
     ]
 
 
+@pytest.mark.parametrize(
+    "given", ["https://Dave.Example.NET:4660/", "dave.example.net:4660"]
+)
+def test_post_users_keeps_the_instance_as_a_host(admin_client, given):
+    admin_client.post(
+        "/twake/users/",
+        {"sub": "dave", "email": "dave@example.com", "workplace_fqdn": given},
+        format="json",
+    )
+    assert (
+        WorkplaceUser.objects.get(user__sub="dave").workplace_fqdn
+        == "dave.example.net:4660"
+    )
+
+
+def test_a_member_instance_is_kept_as_a_host(alice):
+    from django.utils import timezone
+
+    from twake.models import Grant, GrantMember
+
+    plan = factories.DocumentFactory(users=[(alice, "owner")])
+    grant = Grant.objects.create(
+        document=plan, source_kind="shared_drive", source_id="d", role="editor"
+    )
+    member = GrantMember.objects.create(
+        grant=grant,
+        email="bob@example.com",
+        workplace_fqdn="https://BOB.example.net/",
+        at=timezone.now(),
+    )
+    member.refresh_from_db()
+    assert member.workplace_fqdn == "bob.example.net"
+
+
 def test_list_users_caps_the_page_size(admin_client):
     """Never more than 200 people per page."""
     response = admin_client.get("/twake/users/?page_size=1000")

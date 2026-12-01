@@ -1,11 +1,19 @@
 """Tables of the twake app, in the database of Docs."""
 
+import re
 import uuid
 
 from django.db import models
 
 from core.choices import RoleChoices
 from core.models import Document, DocumentAccess, Invitation, User
+
+
+def normalize_instance(value):
+    """An instance as a host, `alice.example.net[:port]`, as the side service
+    names it: the SSO, the platform and the stack may give an URL, in any case."""
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", (value or "").strip(), flags=re.IGNORECASE)
+    return host.split("/", 1)[0].lower()
 
 
 class Outbox(models.Model):
@@ -40,12 +48,17 @@ class WorkplaceUser(models.Model):
     user = models.OneToOneField(
         User, on_delete=models.CASCADE, related_name="twake_workplace"
     )
-    workplace_fqdn = models.CharField(max_length=255, blank=True)
+    # A host, see normalize_instance
+    workplace_fqdn = models.CharField(max_length=255, blank=True, db_index=True)
     organization_id = models.CharField(max_length=255, blank=True)
     settings_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "twake_workplace_user"
+
+    def save(self, *args, **kwargs):
+        self.workplace_fqdn = normalize_instance(self.workplace_fqdn)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.user_id} on {self.workplace_fqdn or 'an unknown instance'}"
@@ -127,8 +140,10 @@ class GrantMember(models.Model):
     grant = models.ForeignKey(Grant, on_delete=models.CASCADE, related_name="members")
     # In lowercase
     email = models.CharField(max_length=255)
-    sub = models.CharField(max_length=255, blank=True)
-    workplace_fqdn = models.CharField(max_length=255, blank=True)
+    # As the SSO gives it: compared as is to the sub of the accounts
+    sub = models.CharField(max_length=255, blank=True, db_index=True)
+    # A host, see normalize_instance
+    workplace_fqdn = models.CharField(max_length=255, blank=True, db_index=True)
     read_only = models.BooleanField(default=False)
     at = models.DateTimeField()
     removed = models.BooleanField(default=False)
@@ -140,6 +155,10 @@ class GrantMember(models.Model):
                 fields=["grant", "email"], name="twake_grant_member_unique_email"
             )
         ]
+
+    def save(self, *args, **kwargs):
+        self.workplace_fqdn = normalize_instance(self.workplace_fqdn)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.email} in {self.grant_id}{' (removed)' if self.removed else ''}"

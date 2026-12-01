@@ -50,6 +50,7 @@ from .models import (
     ManagedInvitation,
     SourceKind,
     WorkplaceUser,
+    workplace_fqdn_of,
 )
 from .oidc import WORKPLACE_FQDN_SESSION_KEY
 
@@ -425,9 +426,12 @@ def ensure_user(request):
         for field in ("workplace_fqdn", "organization_id")
         if field in data
     }
+    before = workplace_fqdn_of(user.pk)
     if workplace:
         WorkplaceUser.objects.update_or_create(user=user, defaults=workplace)
-    named_otherwise(user)
+    # The grants are read again only for a new account or a new instance
+    if created or workplace_fqdn_of(user.pk) != before:
+        named_otherwise(user)
     return Response(
         {"id": str(user.pk), "sub": user.sub, "created": created},
         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
@@ -1129,7 +1133,7 @@ def named_otherwise(user):
     )
     match = Q(sub=user.sub) if user.sub else Q(pk__in=[])
     if fqdn:
-        match |= Q(workplace_fqdn__iexact=fqdn)
+        match |= Q(workplace_fqdn=fqdn)
     for document_id in (
         GrantMember.objects.filter(match, removed=False)
         .exclude(email=(user.email or "").lower())
@@ -1162,14 +1166,11 @@ def account_emails(members):
     ).values_list("sub", "email", "twake_workplace__organization_id"):
         by_sub[sub].append((email, org))
     by_instance = defaultdict(list)
-    for fqdn, email, org in (
-        WorkplaceUser.objects.annotate(lowered=Lower("workplace_fqdn"))
-        .filter(
-            user__is_active=True,
-            lowered__in={m.workplace_fqdn.lower() for m in others if m.workplace_fqdn},
-        )
-        .values_list("lowered", "user__email", "organization_id")
-    ):
+    # Hosts on both sides, written by normalize_instance
+    for fqdn, email, org in WorkplaceUser.objects.filter(
+        user__is_active=True,
+        workplace_fqdn__in={m.workplace_fqdn for m in others if m.workplace_fqdn},
+    ).values_list("workplace_fqdn", "user__email", "organization_id"):
         by_instance[fqdn].append((email, org))
 
     def one(candidates, org):
@@ -1187,7 +1188,7 @@ def account_emails(members):
         if member.sub and org:
             email = one(by_sub.get(member.sub, []), org)
         if not email and member.workplace_fqdn:
-            email = one(by_instance.get(member.workplace_fqdn.lower(), []), org)
+            email = one(by_instance.get(member.workplace_fqdn, []), org)
         if email:
             accounts[member.email] = email.lower()
     return accounts

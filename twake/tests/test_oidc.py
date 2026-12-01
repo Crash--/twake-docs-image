@@ -74,6 +74,54 @@ def test_the_login_gives_the_drives_that_name_her_instance_under_another_email(a
     assert not models.Invitation.objects.filter(document=plan).exists()
 
 
+def test_a_failure_of_the_recompute_does_not_fail_the_login(alice):
+    with mock.patch("twake.views.named_otherwise", side_effect=RuntimeError("db")):
+        login(alice, CAROL_FQDN)
+
+    assert WorkplaceUser.objects.get(user=alice).workplace_fqdn == CAROL_FQDN
+
+
+def test_the_grants_are_looked_at_only_when_the_instance_changes(alice):
+    with mock.patch("twake.views.named_otherwise") as recompute:
+        login(alice, CAROL_FQDN)
+        login(alice, CAROL_FQDN)
+        login(alice, "other.example.net")
+
+    assert recompute.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "claim",
+    ["https://Carol.Example.NET:4660/", "carol.example.net:4660", "http://carol.example.net:4660"],
+)
+def test_the_instance_is_kept_as_a_host_whatever_the_claim_gives(alice, claim):
+    login(alice, claim)
+
+    assert WorkplaceUser.objects.get(user=alice).workplace_fqdn == CAROL_FQDN
+
+
+def test_a_url_claim_still_names_her_drives(alice):
+    carol = factories.UserFactory(sub="carol", email="carol@sso.test")
+    plan = factories.DocumentFactory(link_reach="restricted", users=[(alice, "owner")])
+    grant = Grant.objects.create(
+        document=plan,
+        source_kind="shared_drive",
+        source_id="drive-carol",
+        owner_instance=CAROL_FQDN,
+        role="editor",
+    )
+    GrantMember.objects.create(
+        grant=grant,
+        email="carol@instance-mail.test",
+        workplace_fqdn=CAROL_FQDN,
+        at=timezone.now(),
+    )
+
+    login(carol, "https://carol.example.net:4660/")
+
+    assert models.DocumentAccess.objects.get(document=plan, user=carol).role == "editor"
+
+
 def test_a_login_without_the_claim_keeps_what_docs_knows(alice):
     WorkplaceUser.objects.create(user=alice, workplace_fqdn=CAROL_FQDN, organization_id="acme")
 
