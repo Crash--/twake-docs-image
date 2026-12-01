@@ -426,6 +426,7 @@ def ensure_user(request):
     }
     if workplace:
         WorkplaceUser.objects.update_or_create(user=user, defaults=workplace)
+    named_otherwise(user)
     return Response(
         {"id": str(user.pk), "sub": user.sub, "created": created},
         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
@@ -1100,15 +1101,79 @@ def wanted_accesses(document):
             user__isnull=False,
         ).values_list("user__email", flat=True)
     }
+    members = list(
+        GrantMember.objects.filter(
+            grant__document=document, removed=False
+        ).select_related("grant")
+    )
+    accounts = account_emails(members)
     wanted = {}
-    for member in GrantMember.objects.filter(
-        grant__document=document, removed=False
-    ).select_related("grant"):
-        if member.email in owners:
+    for member in members:
+        email = accounts.get(member.email, member.email)
+        if email in owners:
             continue
         role = RoleChoices.READER if member.read_only else member.grant.role
-        wanted[member.email] = RoleChoices.max(wanted.get(member.email), role)
+        wanted[email] = RoleChoices.max(wanted.get(email), role)
     return wanted
+
+
+def named_otherwise(user):
+    """Give a person the accesses of the grants that name her by her sub or her
+    instance under another e-mail: Docs converts only the invitations of her
+    own e-mail."""
+    fqdn = (
+        WorkplaceUser.objects.filter(user=user)
+        .values_list("workplace_fqdn", flat=True)
+        .first()
+    )
+    match = Q(sub=user.sub) if user.sub else Q(pk__in=[])
+    if fqdn:
+        match |= Q(workplace_fqdn__iexact=fqdn)
+    for document_id in (
+        GrantMember.objects.filter(match, removed=False)
+        .exclude(email=(user.email or "").lower())
+        .values_list("grant__document_id", flat=True)
+        .distinct()
+    ):
+        recompute_accesses(models.Document.objects.get(pk=document_id))
+
+
+def account_emails(members):
+    """The e-mail of the Docs account of the members no account has the e-mail
+    of: the account of their sub, else the one account of their instance. The
+    e-mail of an instance may differ from the one of the account (astra B1).
+    An instance of several accounts names nobody: the member is invited."""
+    emails = {member.email for member in members}
+    known = set(
+        models.User.objects.annotate(lowered=Lower("email"))
+        .filter(lowered__in=emails)
+        .values_list("lowered", flat=True)
+    )
+    others = [member for member in members if member.email not in known]
+    if not others:
+        return {}
+    by_sub = dict(
+        models.User.objects.filter(
+            sub__in={member.sub for member in others if member.sub}
+        ).values_list("sub", "email")
+    )
+    by_instance = {}
+    for fqdn, email in (
+        WorkplaceUser.objects.annotate(lowered=Lower("workplace_fqdn"))
+        .filter(
+            lowered__in={m.workplace_fqdn.lower() for m in others if m.workplace_fqdn}
+        )
+        .values_list("lowered", "user__email")
+    ):
+        by_instance[fqdn] = None if fqdn in by_instance else email
+    accounts = {}
+    for member in others:
+        email = by_sub.get(member.sub) if member.sub else None
+        if not email and member.workplace_fqdn:
+            email = by_instance.get(member.workplace_fqdn.lower())
+        if email:
+            accounts[member.email] = email.lower()
+    return accounts
 
 
 def recompute_accesses(document, notify=True):

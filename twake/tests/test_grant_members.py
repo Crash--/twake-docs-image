@@ -7,7 +7,7 @@ import pytest
 from core import factories, models
 
 from twake import events
-from twake.models import Grant, GrantMember, ManagedAccess
+from twake.models import Grant, GrantMember, ManagedAccess, WorkplaceUser
 
 from .conftest import outbox
 
@@ -464,3 +464,77 @@ def test_a_weaker_role_given_by_hand_keeps_the_role_of_the_drive(
 
     put(admin_client, drive, T1, [])
     assert role_of(bob_user, plan) == "reader"
+
+
+# astra 6.2, B1: the e-mail of an instance may differ from the one of the
+# account; the instance, or the sub, still names the person
+
+
+def test_a_member_named_by_another_email_gets_the_access_of_her_instance(
+    admin_client, plan, drive, bob_user
+):
+    WorkplaceUser.objects.create(user=bob_user, workplace_fqdn=BOB["workplace_fqdn"])
+    other_email = {**BOB, "email": "bob.martin@instance-mail.test", "sub": ""}
+
+    put(admin_client, drive, T0, [other_email])
+
+    assert role_of(bob_user, plan) == "editor"
+    assert not models.Invitation.objects.filter(document=plan).exists()
+    # The next list, the same, keeps the access
+    put(admin_client, drive, T1, [other_email])
+    assert role_of(bob_user, plan) == "editor"
+
+
+def test_a_member_named_by_another_email_gets_the_access_of_her_sub(
+    admin_client, plan, group, bob_user
+):
+    put(
+        admin_client,
+        group,
+        T0,
+        [{**BOB, "email": "bob.martin@instance-mail.test", "workplace_fqdn": ""}],
+    )
+
+    assert role_of(bob_user, plan) == "reader"
+    assert not models.Invitation.objects.filter(document=plan).exists()
+
+
+def test_an_instance_of_several_accounts_names_nobody(
+    admin_client, plan, drive, bob_user
+):
+    other = factories.UserFactory(email="other@docs-drive.test")
+    for user in (bob_user, other):
+        WorkplaceUser.objects.create(user=user, workplace_fqdn=BOB["workplace_fqdn"])
+
+    put(
+        admin_client,
+        drive,
+        T0,
+        [{**BOB, "email": "stranger@instance-mail.test", "sub": ""}],
+    )
+
+    assert role_of(bob_user, plan) is None
+    assert role_of(other, plan) is None
+    assert models.Invitation.objects.filter(
+        document=plan, email="stranger@instance-mail.test"
+    ).exists()
+
+
+def test_an_account_created_after_the_list_gets_the_access_of_her_instance(
+    admin_client, plan, drive
+):
+    """Invited by the e-mail of her instance, she arrives with the e-mail of the
+    SSO: Docs does not convert that invitation, the grants give her the access."""
+    put(admin_client, drive, T0, [{**BOB, "email": "bob.martin@instance-mail.test"}])
+    assert models.Invitation.objects.filter(document=plan).exists()
+
+    response = admin_client.post(
+        "/twake/users/",
+        {"sub": "bob", "email": BOB["email"], "workplace_fqdn": BOB["workplace_fqdn"]},
+        format="json",
+    )
+
+    assert response.status_code == 201, response.content
+    bob = models.User.objects.get(sub="bob")
+    assert role_of(bob, plan) == "editor"
+    assert not models.Invitation.objects.filter(document=plan).exists()
